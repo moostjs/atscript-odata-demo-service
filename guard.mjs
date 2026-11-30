@@ -10,16 +10,18 @@
 // the first that fails answers. `checkBody()` then checks a JSON body (checkPayload), or parses a
 // $batch strictly (batchRequests) and checks each part as a request of its own.
 //
-// Every limit is in the three tables below. server.mjs enforces the body size, ROWS and RATES.
+// Every limit is in the three tables below. server.mjs enforces the body size, the requests in flight,
+// ROWS and RATES.
 import { readFileSync } from "node:fs";
 
 export const ROOT = "/odata/v4/roastery";
 
 // ── Every limit, and what it stops ─────────────────────────────────────────────────────────────
 
-/** What one request may cost the mock. The parts of a $batch share `navs`. */
+/** What one request may cost the mock, and how many may be in progress at once. The parts of a $batch share `navs`. */
 export const CAPS = {
-  body: 512 * 1024, // bytes of a body: held in memory and parsed before the mock sees it
+  inFlight: 64, // requests in progress at once, from all clients together: one more is a 503
+  body: 256 * 1024, // bytes of a body: held in memory and parsed first; the apps' largest (an action on 100 rows) is ~65 KB
   query: 4096, // characters of query string; the longest the apps send is ~1.2 KB (the Sold column)
   depth: 8, // how deep parentheses nest in an expression: the mock's parsers recurse once per level
   lambdas: 1, // any() or all(): each nested one multiplies the work (12 s for a 250-byte $filter)
@@ -80,23 +82,26 @@ const each = (re, text = edmx) => [...text.matchAll(re)];
 const attr = (tag, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
 const NS = attr(edmx.match(/<Schema [^>]*>/)[0], "Namespace");
 
-/** The fields a JSON body may have: each primitive property or parameter, and its longest string. */
+/** The fields a JSON body may have: each primitive property or parameter, its type and its longest string. */
 const fieldsOf = (xml) =>
   new Map(
     each(/<(?:Property|Parameter)\b[^>]*>/g, xml)
       .map(([tag]) => tag)
       .filter((tag) => attr(tag, "Type").startsWith("Edm."))
-      .map((tag) => [attr(tag, "Name"), Number(attr(tag, "MaxLength") ?? CAPS.string)]),
+      .map((tag) => [attr(tag, "Name"), { type: attr(tag, "Type"), longest: Number(attr(tag, "MaxLength") ?? CAPS.string) }]),
   );
 /** A type's navigations: true for one to a collection. */
 const navsOf = (xml) =>
   new Map(each(/<NavigationProperty Name="(\w+)" Type="(Collection\()?/g, xml).map(([, nav, many]) => [nav, !!many]));
-/** Each entity type's key properties, its navigations and its fields. */
+/** Each entity type's key properties, its navigations and the fields a body may set: all but the keys,
+ *  which the service gives (Core.Computed) and a row keeps. */
 const TYPES = new Map(
-  each(/<EntityType Name="(\w+)">([\s\S]*?)<\/EntityType>/g).map(([, name, xml]) => [
-    `${NS}.${name}`,
-    { keys: each(/<PropertyRef Name="(\w+)"/g, xml).map(([, key]) => key), navs: navsOf(xml), fields: fieldsOf(xml) },
-  ]),
+  each(/<EntityType Name="(\w+)">([\s\S]*?)<\/EntityType>/g).map(([, name, xml]) => {
+    const keys = each(/<PropertyRef Name="(\w+)"/g, xml).map(([, key]) => key);
+    const fields = fieldsOf(xml);
+    for (const key of keys) fields.delete(key);
+    return [`${NS}.${name}`, { keys, navs: navsOf(xml), fields }];
+  }),
 );
 
 /** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`. Every set here has one key. */
@@ -346,6 +351,18 @@ export function check(method, target, headers) {
 /** The methods that send no body. */
 export const BODYLESS = new Set(["GET", "HEAD", "DELETE"]);
 
+/** The JSON type of a value of each Edm type. A Decimal may also be a numeric string, as a client that
+ *  sends IEEE754Compatible=true writes one. */
+const JSON_TYPES = {
+  "Edm.String": "string",
+  "Edm.Date": "string",
+  "Edm.DateTimeOffset": "string",
+  "Edm.Int32": "number",
+  "Edm.Decimal": "number",
+  "Edm.Boolean": "boolean",
+};
+const DECIMAL = /^-?\d+(?:\.\d+)?$/;
+
 /** Checks a JSON body against the fields its target takes: the mock stores whatever it is sent. */
 function checkJson(text, fields) {
   let body;
@@ -356,8 +373,11 @@ function checkJson(text, fields) {
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) refuse(400, "The body must be a JSON object");
   for (const [name, value] of Object.entries(body)) {
-    const longest = fields?.get(name) ?? refuse(400, `${name} is not a field here`);
-    if (typeof value === "object" && value !== null) refuse(400, `${name} takes a single value`);
+    const { type, longest } = fields?.get(name) ?? refuse(400, `${name} is not a field here`);
+    if (value === null) continue;
+    if (typeof value === "object") refuse(400, `${name} takes a single value`);
+    const decimal = type === "Edm.Decimal" && typeof value === "string" && DECIMAL.test(value);
+    if (typeof value !== JSON_TYPES[type] && !decimal) refuse(400, `${name} takes a ${JSON_TYPES[type]}`);
     if (typeof value === "string" && value.length > longest) refuse(400, `${name} takes at most ${longest} characters`);
   }
 }

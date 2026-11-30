@@ -4,9 +4,10 @@
 // (*.json), the seed of the four writable sets (seed/*.json) and the handlers (*.js).
 //
 //   pnpm start    env: PORT (4010), HOST (127.0.0.1), RESET_MINUTES (30), RESET_TOKEN (random),
-//                      TRUSTED_CLIENTS (none; see clientOf below)
+//                      TRUSTED_CLIENTS (none; see TRUSTED below)
 //
-// A request goes through, in this order (admit), with the limits in guard.mjs:
+// At most CAPS.inFlight requests are in progress at once; one more is a 503. A request goes through,
+// in this order (admit), with the limits in guard.mjs:
 //  1. the guard's check of its URL and headers, and no body on GET, HEAD or DELETE;
 //  2. the rate limits per client (RATES, with aooth's RateLimiter in memory), on the headers alone;
 //  3. its body, read here (at most CAPS.body) and checked by the guard; each part of a $batch is
@@ -24,7 +25,7 @@ import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
 import { BODYLESS, CAPS, RATE_STORE, RATES, ROOT, ROWS, Refusal, check, checkBody } from "./guard.mjs";
 import { lineLogger } from "./log.mjs";
-import { visitorOf } from "./visitor.mjs";
+import { addressOf, clientOf } from "./visitor.mjs";
 
 // One short line an entry, a few a minute (log.mjs): the mock's parsers log whole error objects.
 console.error = console.warn = lineLogger(process.stderr);
@@ -45,7 +46,8 @@ class LoadOnce extends FileSystemLoader {
 
 const PORT = Number(process.env.PORT ?? 4010);
 const HOST = process.env.HOST ?? "127.0.0.1";
-const RESET_MINUTES = Number(process.env.RESET_MINUTES ?? 30);
+const minutes = Number(process.env.RESET_MINUTES);
+const RESET_MINUTES = minutes > 0 ? minutes : 30;
 const RESET_TOKEN = process.env.RESET_TOKEN || randomUUID();
 
 const file = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -104,22 +106,12 @@ async function readBody(req) {
   return Buffer.concat(chunks);
 }
 
-// Whom the rate limits count. A client on this host (a reverse proxy) or a trusted one may name the
-// visitor as the right-most X-Forwarded-For entry; from any other, the client is the peer.
-// TRUSTED_CLIENTS lists, comma-separated, the addresses of clients that limit each visitor themselves,
-// such as an app server in front of the service: a request of their own, naming no visitor, spends
-// only the budgets all clients share. An IPv6 visitor is counted by its /64 (visitor.mjs).
-const LOOPBACK = new Set(["127.0.0.1", "::1"]);
-const TRUSTED = new Set((process.env.TRUSTED_CLIENTS ?? "").split(",").map((address) => address.trim()).filter(Boolean));
+// Whom the rate limits count (clientOf in visitor.mjs). TRUSTED_CLIENTS lists, comma-separated, the
+// addresses of clients that limit each visitor themselves, such as an app server in front of the
+// service: a request of their own, naming no visitor, spends only the budgets all clients share.
+const TRUSTED = new Set((process.env.TRUSTED_CLIENTS ?? "").split(",").map(addressOf).filter(Boolean));
 /** The client a request counts against, or undefined for a trusted client's own request. */
-const clientOf = (req) => {
-  const peer = (req.socket.remoteAddress ?? "").replace(/^::ffff:(?=[\d.]+$)/, ""); // an IPv4 peer on an IPv6 socket
-  const trusted = TRUSTED.has(peer);
-  const header = String(req.headers["x-forwarded-for"] ?? "");
-  const forwarded = (trusted || LOOPBACK.has(peer)) && header.split(",").pop().trim();
-  if (forwarded) return visitorOf(forwarded);
-  return trusted ? undefined : visitorOf(peer);
-};
+const clientOfRequest = (req) => clientOf(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUSTED);
 
 const limiter = new RateLimiter({ store: new RateLimitStoreMemory(RATE_STORE) });
 
@@ -169,7 +161,7 @@ async function admit(req) {
   // The guard reads no body on these, so the mock's own body parser would read one nothing checked.
   const hasBody = Number(headers["content-length"] ?? 0) > 0 || headers["transfer-encoding"] !== undefined;
   if (BODYLESS.has(method) && hasBody) throw new Refusal(400, `A ${method} request has no body`);
-  const client = clientOf(req);
+  const client = clientOfRequest(req);
   const batch = request.path === "$batch";
   await charge(client, { burst: 1, requests: 1, writes: WRITES.has(method) && !batch ? 1 : 0 });
 
@@ -194,18 +186,24 @@ const reset = () => service.reloadData();
 const digest = (token) => createHash("sha256").update(String(token ?? "")).digest();
 const RESET_DIGEST = digest(RESET_TOKEN);
 
+let inFlight = 0; // requests from admission until their response closes
+
 const server = createServer(async (req, res) => {
   try {
+    // Each may hold a body of up to CAPS.body, so their number is capped for all clients together.
+    if (inFlight >= CAPS.inFlight) throw new Refusal(503, "The service is busy; try again in a moment", { "retry-after": "1" });
+    inFlight++;
+    res.on("close", () => inFlight--);
     const { method, url, headers } = req;
     if (url === "/" && (method === "GET" || method === "HEAD")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       return res.end(method === "GET" ? landing : undefined);
     }
     // The guard answers the reset itself, for this one path and the token (compared in constant
-    // time, after the visitor's reset budget is charged, so guesses are slow); the mock's own reload
-    // route is never reached.
+    // time, after the client's reset budget is charged, so guesses are slow: a trusted client's own
+    // calls share one); the mock's own reload route is never reached.
     if (url === `${ROOT}/$metadata/reload` && method === "POST") {
-      await charge(clientOf(req), { resets: 1 });
+      await charge(clientOfRequest(req) ?? "trusted", { resets: 1 });
       if (!timingSafeEqual(digest(headers["x-reset-token"]), RESET_DIGEST)) throw new Refusal(404, "Not found");
       reset();
       res.writeHead(200, { "content-type": "application/json" });

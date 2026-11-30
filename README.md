@@ -92,7 +92,7 @@ the apps send, in one canonical form, and refuses the rest before the mock sees 
   `%25` (double encoding) or broken percent-encoding.
 - **Allowlists read from the EDMX**, matched case-sensitively: the paths (sets, a row by its key, a set's own
   navigations, each operation on its own set), the methods each takes, the query options, and JSON bodies with only
-  the type's fields, each string within its `MaxLength`.
+  the type's fields but its key, each value of the field's type and each string within its `MaxLength`.
 - **Caps on what a request costs:** the length of the query, how deep parentheses nest, lambdas, path segments,
   `$expand` levels, navigations, `$top` (on every list but a read of rows by their keys), `$search`, the functions an
   expression may call, and a strictly parsed `$batch` whose parts are each checked as a request.

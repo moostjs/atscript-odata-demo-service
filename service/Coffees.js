@@ -51,9 +51,14 @@ module.exports = {
           fail(this, 400, "PERCENT_OUT_OF_RANGE", "Change prices by −10 to +10 %, not by 0", "percent");
         }
         const onSale = (await rowsOf(this, "Coffees", req)).filter((coffee) => coffee.active);
-        for (const { ID, price } of onSale) {
-          await writeRow(this, "Coffees", { ID }, { price: round2(price * (1 + percent / 100)) }, req);
+        const prices = onSale.map(({ price }) => round2(price * (1 + percent / 100)));
+        // Every new price must cover the cost, checked before any is written: a refusal changes none.
+        const short = onSale.find(({ costPrice }, i) => prices[i] < costPrice);
+        if (short) {
+          const message = `The price of ${short.name} must cover the cost per kg (${short.costPrice.toFixed(2)} EUR)`;
+          fail(this, 400, "PRICE_BELOW_COST", message, "percent");
         }
+        for (const [i, { ID }] of onSale.entries()) await writeRow(this, "Coffees", { ID }, { price: prices[i] }, req);
         info(req, "REPRICED", `${onSale.length} prices changed by ${percent > 0 ? "+" : ""}${percent} %`);
         return { value: onSale.length };
       }

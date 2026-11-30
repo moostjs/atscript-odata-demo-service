@@ -7,15 +7,15 @@ import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
-import { RATE_STORE, RATES, ROWS, batchRequests } from "./guard.mjs";
+import { CAPS, RATE_STORE, RATES, ROWS, batchRequests } from "./guard.mjs";
 import { LOG, lineLogger } from "./log.mjs";
-import { visitorOf } from "./visitor.mjs";
+import { addressOf, clientOf, visitorOf } from "./visitor.mjs";
 
 const TOKEN = "test-token";
 const MEMORY_PROBE = 'data:text/javascript,process.on("message",()=>{gc();gc();process.send(process.memoryUsage().heapUsed)})';
@@ -186,14 +186,23 @@ const HOSTILE = {
   "PATCH of a code list row": write("PATCH", "Countries('CO')", '{"name":"X"}', 405),
   "PUT": write("PUT", "Cafes(1)", "{}", 405),
   "an unknown field": post("Cafes", '{"name":"x","junk":"y"}', 400),
+  "a key in a new row": post("Cafes", '{"ID":1,"name":"x","country_code":"CH"}', 400),
+  "a key in a PATCH": write("PATCH", "Coffees(2)", '{"ID":9999}', 400),
+  "a part that sets a key": parts([[["PATCH", "Cafes(1)", '{"ID":5}']]], 400),
   "a name over its MaxLength": post("Cafes", JSON.stringify({ name: "x".repeat(61) }), 400),
-  "a 500 KB name": post("Cafes", JSON.stringify({ name: "x".repeat(500_000) }), 400),
+  "a 200 KB name": post("Cafes", JSON.stringify({ name: "x".repeat(200_000) }), 400),
   "an object for a value": post("Cafes", '{"name":{"a":1}}', 400),
+  "a number for a date": post("Orders", '{"cafe_ID":1,"orderDate":5}', 400),
+  "a number for a string": post("Cafes", '{"name":5,"country_code":"CH"}', 400),
+  "a string for an integer": post("OrderItems", '{"order_ID":"1084","coffee_ID":3,"quantityKg":1}', 400),
+  "a word for a decimal": write("PATCH", "Coffees(1)", '{"price":"cheap"}', 400),
+  "a string for a boolean": write("PATCH", "Coffees(1)", '{"active":"yes"}', 400),
+  "a string for an action's integer": post("receiveBeans", '{"coffee":"3","kg":10}', 400),
   "an array body": post("Cafes", "[]", 400),
   "broken JSON": post("Cafes", '{"name":', 400),
   "a text/plain body": ["POST", R + "Cafes", { headers: { "content-type": "text/plain" }, body: "abc" }, 415],
   "a PATCH without a body": ["PATCH", R + "Cafes(1)", {}, 400],
-  "a body over 512 KB": post("Cafes", JSON.stringify({ name: "x".repeat(600_000) }), 413),
+  "a body over 256 KB": post("Cafes", JSON.stringify({ name: "x".repeat(300_000) }), 413),
   "an action parameter over its MaxLength": post("Orders(1079)/Roastery.cancel", JSON.stringify({ reason: "x".repeat(81) }), 400),
   "an action bound to another set": post("Cafes(1)/Roastery.confirm", "{}", 404),
   "an empty POST to a set": post("Cafes", "", 400),
@@ -395,6 +404,28 @@ test("runs each bound and unbound operation", async () => {
   assert.equal((await json("GET", "bestsellers(weeks=12,count=3)")).data.value.length, 3);
 });
 
+test("takes a Decimal as a number or as a numeric string, and null for a value", async () => {
+  const coffee = (await json("GET", "Coffees(1)")).data;
+  const patch = { price: (coffee.price + 1).toFixed(2), notes: null }; // IEEE754Compatible clients send a string
+  assert.equal((await json("PATCH", "Coffees(1)", patch, { "If-Match": coffee["@odata.etag"] })).status, 200);
+  assert.equal((await json("GET", "Coffees(1)")).data.price, Number(patch.price));
+  assert.equal((await json("POST", "Coffees/Roastery.reprice", { percent: "1" })).status, 200);
+});
+
+test("refuses a reprice that takes a price below its cost, and changes no price", async () => {
+  const coffees = async () => (await json("GET", "Coffees?$top=200&$select=ID,price,costPrice,active")).data.value;
+  let before;
+  let res;
+  for (let i = 0; i < 10 && res?.status !== 400; i++) {
+    before = await coffees();
+    res = await json("POST", "Coffees/Roastery.reprice", { percent: -10 });
+  }
+  assert.equal(res.data.error?.code, "PRICE_BELOW_COST", res.text);
+  const after = await coffees();
+  assert.deepEqual(after, before);
+  assert.ok(after.every((coffee) => !coffee.active || coffee.price >= coffee.costPrice));
+});
+
 test("holds an order to 20 items", async () => {
   const item = { order_ID: 1084, coffee_ID: 3, quantityKg: 1 }; // 1084 is a new order
   const items = (await json("GET", "OrderItems?$top=1&$filter=order_ID%20eq%201084&$count=true")).data["@odata.count"];
@@ -445,8 +476,9 @@ test("counts an IPv6 visitor alike however its address is spelled", () => {
 });
 
 test("counts a client's own requests by its address, unless TRUSTED_CLIENTS lists it", async () => {
-  // The tests' service trusts no client; a second one trusts 127.0.0.1, the address the tests send from.
-  const trusted = await start({ TRUSTED_CLIENTS: "10.9.9.9, 127.0.0.1" });
+  // The tests' service trusts no client; a second one trusts 127.0.0.1, the address the tests send from,
+  // listed in another spelling.
+  const trusted = await start({ TRUSTED_CLIENTS: "10.9.9.9, ::FFFF:127.0.0.1 " });
   try {
     const from = (to, ip) => send("GET", R + "Currencies?$top=1", { to }, ip);
     await from(trusted.port); // warm up, as a visitor of its own
@@ -465,9 +497,76 @@ test("counts a client's own requests by its address, unless TRUSTED_CLIENTS list
     assert.deepEqual({ untrusted, own, named }, { untrusted: 429, own: 200, named: 429 });
     // the guard still checks a trusted client's requests
     assert.equal((await send("GET", R + "OrderItems", { to: trusted.port }, null)).status, 400);
+    // and its own calls of the reset route share one budget, so guesses stay slow
+    const left = 60_000 - (Date.now() % 60_000);
+    if (left < 2000) await new Promise((resolve) => setTimeout(resolve, left)); // all in one minute's window
+    const reset = () => send("POST", R + "$metadata/reload", { headers: { "x-reset-token": "guess" }, to: trusted.port }, null);
+    for (let i = 0; i < parseInt(RATES.resets, 10); i++) assert.equal((await reset()).status, 404);
+    assert.equal((await reset()).status, 429);
   } finally {
     trusted.service.kill();
   }
+});
+
+test("counts a request against the visitor a loopback or trusted peer names, else against the peer", () => {
+  const trusted = new Set(["10.0.0.5"]);
+  const cases = [
+    // [peer, X-Forwarded-For, the client counted]
+    ["203.0.113.5", undefined, "203.0.113.5"],
+    ["203.0.113.5", "198.51.100.7", "203.0.113.5"], // a remote peer names no visitor
+    ["::ffff:203.0.113.5", undefined, "203.0.113.5"],
+    ["::ffff:203.0.113.5", "198.51.100.7", "203.0.113.5"],
+    ["2001:db8:1:2::5", "198.51.100.7", "2001:db8:1:2::/64"],
+    ["127.0.0.1", undefined, "127.0.0.1"],
+    ["127.0.0.1", "198.51.100.7", "198.51.100.7"],
+    ["127.0.0.1", "192.0.2.1, 198.51.100.7", "198.51.100.7"], // the right-most entry, the one the proxy adds
+    ["::ffff:127.0.0.1", "198.51.100.7", "198.51.100.7"],
+    ["::1", undefined, visitorOf("::1")],
+    ["::1", "2001:db8:1:2::7", "2001:db8:1:2::/64"],
+    ["10.0.0.5", undefined, undefined], // a trusted client's own request
+    ["10.0.0.5", "198.51.100.7", "198.51.100.7"],
+    ["::ffff:10.0.0.5", undefined, undefined],
+    ["::ffff:10.0.0.5", "198.51.100.7", "198.51.100.7"],
+    // an entry that is not an IP address counts against the peer
+    ["127.0.0.1", "198.51.100.7,", "127.0.0.1"],
+    ["127.0.0.1", "198.51.100.7:5000", "127.0.0.1"],
+    ["127.0.0.1", "", "127.0.0.1"],
+    ["10.0.0.5", "unknown", "10.0.0.5"],
+    ["10.0.0.5", "198.51.100.7, ", "10.0.0.5"],
+  ];
+  for (const [peer, header, client] of cases) assert.equal(clientOf(peer, header, trusted), client, `${peer} ${header}`);
+  // TRUSTED_CLIENTS entries are spelled as a peer is
+  assert.equal(addressOf(" ::FFFF:10.0.0.5 "), "10.0.0.5");
+  assert.equal(addressOf("2001:DB8::1"), "2001:db8::1");
+});
+
+test("answers 503 to one more request while CAPS.inFlight are in progress, before it reads its body", async () => {
+  // A $batch that sends its headers and stalls in its body, from a visitor of its own; `ready` once
+  // the service admits it (100 Continue) or answers.
+  const stall = (expect) =>
+    new Promise((resolve, reject) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.on("error", reject);
+      socket.once("data", (data) => resolve({ socket, answer: String(data) }));
+      socket.write(
+        `POST ${R}$batch HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: ${newVisitor()}\r\n` +
+          `Content-Type: ${BATCH_TYPE["content-type"]}\r\nContent-Length: 1000\r\n${expect ? "Expect: 100-continue\r\n" : ""}\r\n`,
+      );
+    });
+  const stalled = await Promise.all(Array.from({ length: CAPS.inFlight }, () => stall(true)));
+  try {
+    const { socket, answer } = await stall(false);
+    stalled.push({ socket });
+    assert.match(answer, /^HTTP\/1\.1 503 [^]*application\/json/);
+  } finally {
+    stalled.forEach(({ socket }) => socket.destroy());
+  }
+  let res;
+  for (let i = 0; i < 20 && res?.status !== 200; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    res = await send("GET", R + "Currencies?$top=1");
+  }
+  assert.equal(res.status, 200);
 });
 
 test("keeps the shared write budget while fresh /64s fill the rate limiter's store", async () => {
