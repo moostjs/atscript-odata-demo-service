@@ -1,0 +1,6 @@
+# The mock server pins exact versions; these patched releases are drop-in (pnpm audit --prod).
+# body-parser 1.20.9 also brings a patched qs. decode-uri-component stays at 0.2.2: its patched
+# releases are ESM-only and break the mock's query-string, and its slow path only runs on malformed
+# percent-encoding, which the guard refuses before the mock sees it.
+overrides:
+  body-parser: 1.20.9

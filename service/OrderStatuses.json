@@ -1,0 +1,7 @@
+[
+  { "code": "N", "name": "New" },
+  { "code": "C", "name": "Confirmed" },
+  { "code": "S", "name": "Shipped" },
+  { "code": "D", "name": "Delivered" },
+  { "code": "X", "name": "Cancelled" }
+]

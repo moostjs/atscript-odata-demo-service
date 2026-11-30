@@ -1,0 +1,21 @@
+{
+  "name": "atscript-odata-demo-service",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Roastery OData v4 service of the Atscript OData demo apps: the open-source mock server @sap-ux/fe-mockserver-core behind a guard",
+  "license": "MIT",
+  "author": "Artem Maltsev <artem@maltsev.nl>",
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch-path=. server.mjs",
+    "test": "node --test guard.test.mjs"
+  },
+  "dependencies": {
+    "@aooth/auth": "0.2.37",
+    "@sap-ux/fe-mockserver-core": "1.8.0"
+  }
+}

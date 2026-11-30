@@ -1,0 +1,6 @@
+[
+  { "code": "W", "name": "Washed" },
+  { "code": "N", "name": "Natural" },
+  { "code": "H", "name": "Honey" },
+  { "code": "A", "name": "Anaerobic" }
+]

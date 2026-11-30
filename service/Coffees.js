@@ -1,0 +1,62 @@
+// Coffees: the price must cover the cost, an ordered coffee is retired rather than deleted, and the
+// coffee's operations: retire (bound action), stockValue (bound function), reprice (on the set).
+const { seed, derive, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } = require("./lib");
+
+function check(mock, row) {
+  derive.coffee(row);
+  const message = `Price must cover the cost per kg (${row.costPrice?.toFixed(2)} EUR)`;
+  if (row.price < row.costPrice) fail(mock, 400, "PRICE_BELOW_COST", message, "price");
+}
+
+module.exports = {
+  getInitialDataSet: () => seed().Coffees,
+
+  onBeforeAddEntry(_keys, row, req) {
+    created(row, req);
+    row.stockKg ??= 0;
+    row.active ??= true;
+    check(this, row);
+  },
+
+  onBeforeUpdateEntry(_keys, row, req) {
+    checkToken(this, row, req);
+    check(this, row);
+  },
+
+  async removeEntry(keys, req) {
+    const coffee = await rowOf(this, "Coffees", keys, req);
+    const items = (await rowsOf(this, "OrderItems", req)).filter((item) => item.coffee_ID === coffee?.ID);
+    const orders = new Set(items.map((item) => item.order_ID)).size;
+    if (orders) fail(this, 409, "COFFEE_ORDERED", `${coffee.name} is in ${orders} orders; retire it instead`);
+    return this.base.removeEntry(keys, req);
+  },
+
+  async executeAction(action, data, keys, req) {
+    switch (action.name) {
+      case "retire": {
+        const coffee = await existing(this, "Coffees", keys, req);
+        checkToken(this, coffee, req);
+        if (!coffee.active) fail(this, 400, "OFF_SALE", `${coffee.name} is already off sale`, "_it/active");
+        info(req, "RETIRED", `${coffee.name} is off sale${data.reason ? `: ${data.reason}` : ""}`);
+        return writeRow(this, "Coffees", keys, { active: false }, req);
+      }
+      case "stockValue": {
+        const coffee = await existing(this, "Coffees", keys, req);
+        // A primitive result goes back as { value }: the mock spreads whatever it gets.
+        return { value: round2(coffee.stockKg * coffee.costPrice) };
+      }
+      case "reprice": {
+        const percent = Number(data.percent);
+        if (!(percent >= -10 && percent <= 10 && percent !== 0)) {
+          fail(this, 400, "PERCENT_OUT_OF_RANGE", "Change prices by −10 to +10 %, not by 0", "percent");
+        }
+        const onSale = (await rowsOf(this, "Coffees", req)).filter((coffee) => coffee.active);
+        for (const { ID, price } of onSale) {
+          await writeRow(this, "Coffees", { ID }, { price: round2(price * (1 + percent / 100)) }, req);
+        }
+        info(req, "REPRICED", `${onSale.length} prices changed by ${percent > 0 ? "+" : ""}${percent} %`);
+        return { value: onSale.length };
+      }
+    }
+  },
+};

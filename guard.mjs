@@ -1,0 +1,465 @@
+// The guard in front of the mock OData server: what may reach it, decided before it sees a request.
+//
+// The mock (@sap-ux/fe-mockserver-core) is a development tool. It routes case-insensitively, takes
+// trailing slashes, decodes some values twice, stores whatever a write sends and runs any query it
+// can parse, whatever that costs. So the guard does not look for bad requests. It lets through the
+// requests the two apps send, in one canonical form, and caps what they may cost. `check()` takes a
+// request through these steps in order, and the first that fails answers:
+//
+//  1. Canonical form (parseTarget). The URL must already be what `new URL()` makes of it (no `.` or
+//     `..`, no backslash), with no empty segment, no trailing slash (but the service root's), no `%25`
+//     and no broken percent-encoding. Without `%25` a value decoded once more stays the same, so the
+//     mock reads exactly what the guard checked.
+//  2. Allowlists, case-sensitive, read from the EDMX: the paths (ROUTES, routeOf) with each set's own
+//     keys and navigations, the methods each takes, and the query options (optionsOf).
+//  3. The values the apps send (checkValues), caps on what an expression or a $search costs the mock
+//     (checkExpressions, checkSearch, navigationsIn), and a $top on every list.
+// `checkBody()` then checks a JSON body against the fields its target takes, each string within its
+// MaxLength (checkPayload), or parses a $batch strictly (batchRequests) and puts each of its parts
+// through `check()` and `checkPayload()` as a request of its own.
+//
+// Every limit is in the three tables below. server.mjs enforces the body size, ROWS and RATES.
+import { readFileSync } from "node:fs";
+
+export const ROOT = "/odata/v4/roastery";
+
+// ── Every limit, and what it stops ─────────────────────────────────────────────────────────────
+
+/** What one request may cost the mock. The parts of a $batch share `navs`. */
+export const CAPS = {
+  body: 512 * 1024, // bytes of a body: held in memory and parsed before the mock sees it
+  query: 4096, // characters of query string; the longest the apps send is ~1.2 KB (the Sold column)
+  depth: 8, // how deep parentheses nest in an expression: the mock's parsers recurse once per level
+  lambdas: 1, // any() or all(): each nested one multiplies the work (12 s for a 250-byte $filter)
+  path: 2, // segments of a path in an expression (`cafe/name`): each joins rows (20 ran out of memory)
+  expand: 2, // levels of $expand (`items($expand=coffee)` is 2): nested ones grow the answer exponentially
+  navs: 5, // navigations named in $expand, $filter, $orderby, $apply and $select: each reads another set
+  search: 100, // characters of $search; the apps send one quoted word or phrase (`"Geisha"`)
+  terms: 10, // words in $search: the mock's search parser recurses once per word (about 1,000 overflow its stack)
+  top: 201, // the value helps read 200 rows and one more, to tell whether there are more
+  skip: 10_000, // far past the largest set (ROWS): only numbers the apps could send
+  parts: 100, // requests in a $batch: each is checked and charged as a request of its own
+  string: 1000, // characters in a string field that has no MaxLength: the mock stores what it is sent
+};
+
+/**
+ * Rows a set may hold until the next reset (the seed: 36 coffees, 24 cafés, 96 orders, 269 items),
+ * and OrderItems.js holds an order to 20 items. With these, CAPS and every field's MaxLength, the
+ * largest answer is ~7 MB (all 1,000 items, each with its order, the order's items and the coffee
+ * expanded), and the largest $batch ~35 MB (that part, and 99 reads of all 1,000 items). server.mjs
+ * counts a set's rows before a request that adds one (checkRoom); a set not named here takes none.
+ */
+export const ROWS = { Coffees: 100, Cafes: 100, Orders: 300, OrderItems: 1000 };
+
+/**
+ * What one client (an IPv4 address or an IPv6 /64, visitor.mjs) may spend, as aooth rate-limit rules
+ * keyed by their scope. A request spends one `burst`, and a `requests` for each request line: a
+ * $batch one per part. server.mjs charges them (charge) before it reads a body.
+ */
+export const RATES = {
+  burst: "20/1s", // HTTP requests a second: a flood
+  requests: "300/1m", // request lines a minute: the mock's time
+  writes: "60/1m", // writes a minute: one visitor churning the shared data
+  "all-writes": "600/1m", // writes a minute by all clients together: many addresses churning it at once
+  resets: "5/1m", // calls of the reset route a minute, with the token or without: guessing RESET_TOKEN
+};
+
+/**
+ * The rate limiter's counters, in memory: at most 10,000 keys, the oldest evicted first. The keys of
+ * the budgets all clients share (`all-…`) go last, so a flood of fresh visitors (IPv6 /64s are plentiful)
+ * cannot evict the shared write budget and so reset it.
+ */
+export const RATE_STORE = { maxEntries: 10_000, evictLast: (key) => key.startsWith("all-") };
+
+export class Refusal extends Error {
+  constructor(status, message, headers = {}) {
+    super(message);
+    Object.assign(this, { status, headers });
+  }
+}
+const refuse = (status, message) => {
+  throw new Refusal(status, message);
+};
+
+// ── The service as its EDMX declares it ────────────────────────────────────────────────────────
+
+const edmx = readFileSync(new URL("service/roastery.xml", import.meta.url), "utf8");
+const each = (re, text = edmx) => [...text.matchAll(re)];
+const attr = (tag, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
+const NS = attr(edmx.match(/<Schema [^>]*>/)[0], "Namespace");
+
+/** The fields a JSON body may have: each primitive property or parameter, and its longest string. */
+const fieldsOf = (xml) =>
+  new Map(
+    each(/<(?:Property|Parameter)\b[^>]*>/g, xml)
+      .map(([tag]) => tag)
+      .filter((tag) => attr(tag, "Type").startsWith("Edm."))
+      .map((tag) => [attr(tag, "Name"), Number(attr(tag, "MaxLength") ?? CAPS.string)]),
+  );
+/** A type's navigations: true for one to a collection. */
+const navsOf = (xml) =>
+  new Map(each(/<NavigationProperty Name="(\w+)" Type="(Collection\()?/g, xml).map(([, nav, many]) => [nav, !!many]));
+/** Each entity type's key properties, its navigations and its fields. */
+const TYPES = new Map(
+  each(/<EntityType Name="(\w+)">([\s\S]*?)<\/EntityType>/g).map(([, name, xml]) => [
+    `${NS}.${name}`,
+    { keys: each(/<PropertyRef Name="(\w+)"/g, xml).map(([, key]) => key), navs: navsOf(xml), fields: fieldsOf(xml) },
+  ]),
+);
+
+/** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`. Every set here has one key. */
+const keyListOf = ([key]) => {
+  const term = String.raw`${key} eq (?:\d+|'[\w-]*')`;
+  return new RegExp(`^(?:${term}|\\((?:${term} or )*${term}\\))$`);
+};
+
+/** The writes the Capabilities annotations take away from a set: the code lists are read-only. */
+const RESTRICTIONS = { POST: "Insertable", PATCH: "Updatable", DELETE: "Deletable" };
+const SETS = new Map(
+  each(/<EntitySet Name="(\w+)" EntityType="([\w.]+)">([\s\S]*?)<\/EntitySet>/g).map(([, name, type, xml]) => [
+    name,
+    {
+      type,
+      ...TYPES.get(type),
+      keyList: keyListOf(TYPES.get(type).keys),
+      refuses: Object.keys(RESTRICTIONS).filter((method) => xml.includes(`"${RESTRICTIONS[method]}" Bool="false"`)),
+      apply: xml.includes("Aggregation.ApplySupported"),
+    },
+  ]),
+);
+
+/** Operation → its kind, its parameters but the binding one, and the type a bound one binds to. */
+const OPERATIONS = new Map(
+  each(/<(Action|Function) Name="(\w+)" IsBound="(true|false)"[^>]*>([\s\S]*?)<\/\1>/g).map(
+    ([, kind, name, bound, xml]) => {
+      const binding = bound === "true" ? attr(xml.match(/<Parameter\b[^>]*>/)[0], "Type") : undefined;
+      return [name, { kind, binding, fields: fieldsOf(xml) }];
+    },
+  ),
+);
+const IMPORTS = new Map(
+  each(/<(?:Action|Function)Import Name="(\w+)" (?:Action|Function)="[\w.]+\.(\w+)"/g).map(([, name, op]) => [
+    name,
+    OPERATIONS.get(op),
+  ]),
+);
+const NAVS = new Set(each(/<NavigationProperty Name="(\w+)"/g).map(([, name]) => name));
+const NAV_NAMES = [...NAVS].join("|");
+
+// ── Paths ──────────────────────────────────────────────────────────────────────────────────────
+
+/** A pattern for the sets of `type`, or for all sets, that captures the set's name as `set`. */
+const setsOf = (type) =>
+  `(?<set>${[...SETS].filter(([, set]) => !type || set.type === type).map(([name]) => name).join("|")})`;
+const SET = setsOf();
+const KEY = String.raw`\((?:(?<key>\w+)=)?(?:\d+|'[\w-]*')\)`; // Coffees(3), Coffees(ID=3), Countries('CO')
+const OPTIONS = ["$filter", "$select", "$expand", "$orderby", "$top", "$skip", "$count", "$search", "$apply"];
+
+/**
+ * The paths the two apps call, relative to the service root, with the methods each takes, the query
+ * options it takes (all of OPTIONS unless it says; an action takes none), the fields a JSON body
+ * may have (a row of its set, `rows`, or an action's parameters, `fields`), and whether it lists rows.
+ */
+const ROUTES = [
+  { path: "", methods: "GET HEAD", query: [] }, // the service document; HEAD fetches a CSRF token
+  { path: String.raw`\$metadata`, methods: "GET HEAD", query: ["sap-language"] },
+  { path: String.raw`\$batch`, methods: "POST", query: [] },
+  { path: SET, methods: "GET POST", rows: true, collection: true }, // a list, a new row
+  { path: String.raw`${SET}/\$count`, methods: "GET" },
+  { path: `${SET}${KEY}`, methods: "GET PATCH DELETE", rows: true }, // one row
+  { path: `${SET}${KEY}/(?<nav>${NAV_NAMES})`, methods: "GET" }, // an order's items, an item's order
+  // Bound operations, each on its own set: Orders(1079)/Roastery.confirm, Coffees(3)/Roastery.stockValue()
+  // and Coffees/Roastery.reprice. Then the unbound ones: receiveBeans and bestsellers(weeks=12,count=3).
+  ...[...OPERATIONS]
+    .filter(([, op]) => op.binding)
+    .map(([name, { kind, binding, fields }]) => {
+      const [, collection, type] = /^(Collection\()?([\w.]+)\)?$/.exec(binding);
+      const path = `${setsOf(type)}${collection ? "" : KEY}/${NS}\\.${name}`;
+      if (kind === "Function") return { path: `${path}\\(\\)`, methods: "GET" };
+      return { path, methods: "POST", query: [], fields };
+    }),
+  ...[...IMPORTS].map(([name, { kind, fields }]) =>
+    kind === "Action"
+      ? { path: name, methods: "POST", query: [], fields }
+      : { path: String.raw`${name}\(\w+=\d+(?:,\w+=\d+)*\)`, methods: "GET" },
+  ),
+].map((route) => ({
+  ...route,
+  re: new RegExp(`^${route.path}$`),
+  methods: route.methods.split(" "),
+  query: route.query ?? OPTIONS,
+}));
+
+const BASE = new URL(`http://service${ROOT}/`);
+
+/** The URL and the path of a target (`Coffees(3)?$top=1`), refused unless the mock will read it as checked. */
+function parseTarget(target) {
+  if (/%25|%(?![\dA-Fa-f]{2})/.test(target)) refuse(400, "Double or broken percent-encoding");
+  // `sap-client` anywhere in a URL makes the mock keep another copy of the data, one per value.
+  if (target.includes("sap-client")) refuse(400, "sap-client is not supported");
+  const url = URL.parse(target, BASE) ?? refuse(400, "Malformed URL"); // `//[x`: a host that does not parse
+  const [path] = target.split("?", 1);
+  if (url.origin !== BASE.origin || url.pathname !== BASE.pathname + path) refuse(400, "The URL is not canonical");
+  if (path !== "" && path.split("/").includes("")) refuse(400, "Empty path segment or trailing slash");
+  return { url, path };
+}
+
+/** The route a path takes, the set it names and whether it lists rows; a 404 for any other path. */
+function routeOf(path) {
+  for (const route of ROUTES) {
+    const match = route.re.exec(path);
+    if (!match) continue;
+    const { set: name, key, nav } = match.groups ?? {};
+    const set = SETS.get(name);
+    // Only a key names a row (`Cafes(country_code='FR')` would act on the first café in France), and
+    // only the set's own navigations follow from one (`Coffees(1)/order` would read every coffee).
+    if ((key && !set.keys.includes(key)) || (nav && !set.navs.has(nav))) return refuse(404, "Not found");
+    return { route, name, set, collection: Boolean(route.collection || (nav && set.navs.get(nav))) };
+  }
+  return refuse(404, "Not found");
+}
+
+// ── Query options ──────────────────────────────────────────────────────────────────────────────
+
+/** The query options of `url`: only those `route` takes, each given once. */
+function optionsOf(url, route) {
+  if (url.search.length > CAPS.query) refuse(414, `The query is longer than ${CAPS.query} characters`);
+  const options = new Map();
+  for (const [name, value] of url.searchParams) {
+    // The mock acts on others too: `logs`, for one, turns on its logging for the request (a log flood).
+    if (!route.query.includes(name)) refuse(400, `The query option "${name}" is not supported here`);
+    // The mock reads the first of two, and the checks here would see the last.
+    if (options.has(name)) refuse(400, `${name} is given twice`);
+    options.set(name, value);
+  }
+  return options;
+}
+
+const LANGUAGE = /^(?:[A-Za-z]{2,3}(?:-[A-Za-z\d]{1,8})*)?$/;
+
+/** Refuses option values the apps never send. */
+function checkValues(options) {
+  for (const [name, max] of [["$top", CAPS.top], ["$skip", CAPS.skip]]) {
+    const value = options.get(name);
+    if (value !== undefined && !(/^\d+$/.test(value) && Number(value) <= max)) {
+      refuse(400, `${name} is a whole number up to ${max}`);
+    }
+  }
+  if (!["true", "false", undefined].includes(options.get("$count"))) refuse(400, "$count is true or false");
+  if (!LANGUAGE.test(options.get("sap-language") ?? "")) refuse(400, "sap-language is a language code");
+}
+
+/** The names an expression may call: the functions the clients send, lambdas, operators before a `(`,
+ *  the transformations of $apply and, in $expand, navigations. matchesPattern() would run a client's RegExp. */
+const CALLS = new Set([
+  ...["contains", "startswith", "endswith", "tolower", "toupper", "any", "all"],
+  ...["and", "or", "not", "in", "eq", "ne", "gt", "ge", "lt", "le", "filter", "groupby", "aggregate"],
+  ...NAVS,
+]);
+const EXPRESSIONS = ["$filter", "$apply", "$expand", "$orderby", "$select"];
+// A call is a name, then anything but a word or a parenthesis, then `(`: the mock's parsers skip what
+// they have no token for, so `matchesPattern+(` and `matchesPattern!(` run matchesPattern().
+// CALL and LONG_PATH match only from the start of a word or a path: a long word costs linear time, not quadratic.
+const CALL = /\b(\w+)[^\w()]*\(/g;
+const LAMBDA = /(?:any|all)[^\w()]*\(/g;
+const LONG_PATH = new RegExp(String.raw`(?<![\w.])[\w.]+(?:/[\w.]+){${CAPS.path}}`);
+const NAV = new RegExp(String.raw`\b(?:${NAV_NAMES})\b`, "g");
+
+/** The expressions of a request, as one text. */
+const expressionsIn = (options) => EXPRESSIONS.map((name) => options.get(name) ?? "").join(" ");
+
+/** How deep parentheses nest in `text`: Infinity when they do not balance. */
+function nesting(text) {
+  let depth = 0;
+  let deepest = 0;
+  for (const char of text) {
+    if (char === "(") deepest = Math.max(deepest, ++depth);
+    else if (char === ")" && --depth < 0) return Infinity;
+  }
+  return depth === 0 ? deepest : Infinity;
+}
+
+/** Refuses expressions that would cost the mock more than CAPS allows. */
+function checkExpressions(options) {
+  // String literals count too: the mock splits $expand's options before it reads their literals.
+  for (const name of EXPRESSIONS) {
+    if (nesting(options.get(name) ?? "") > CAPS.depth) {
+      refuse(400, `Parentheses in ${name} nest deeper than ${CAPS.depth} or do not balance`);
+    }
+  }
+  const text = expressionsIn(options);
+  for (const [, name] of text.matchAll(CALL)) if (!CALLS.has(name)) refuse(400, `${name}() is not supported`);
+  if ((text.match(LAMBDA) ?? []).length > CAPS.lambdas) {
+    refuse(400, `At most ${CAPS.lambdas} any() or all() per request`);
+  }
+  if (LONG_PATH.test(text)) refuse(400, `A path in an expression has at most ${CAPS.path} segments`);
+  if (options.has("$expand") && 1 + nesting(options.get("$expand")) > CAPS.expand) {
+    refuse(400, `$expand nests at most ${CAPS.expand} levels`);
+  }
+}
+
+/** Refuses a $search the apps would not send. Its grammar is not one of EXPRESSIONS, so it has caps of its own. */
+function checkSearch(options) {
+  const search = options.get("$search") ?? "";
+  if (search.length > CAPS.search) refuse(400, `$search has at most ${CAPS.search} characters`);
+  // No groups, so no nesting and no any() or all(); the mock's search parser logs a stack trace for each.
+  if (/[()]/.test(search)) refuse(400, "$search takes no parentheses");
+  if (search.split(/\s+/).filter(Boolean).length > CAPS.terms) refuse(400, `$search has at most ${CAPS.terms} words`);
+}
+
+/** Whether a $filter names its rows by their keys, at most CAPS.top of them. */
+const listsKeys = (set, filter = "") => set.keyList.test(filter) && filter.split(" or ").length <= CAPS.top;
+
+/** How many navigations a request's expressions name. */
+const navigationsIn = (options) => (expressionsIn(options).match(NAV) ?? []).length;
+
+// ── One request ────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Checks one request: its method, its target relative to the service root (`Coffees?$top=3`) and its
+ * headers (lower-case names). Throws a Refusal, or returns what the request is: its method and path,
+ * the fields its JSON body may have, the set it adds a row to, and how many navigations it names.
+ */
+export function check(method, target, headers) {
+  // The mock runs the method X-HTTP-Method names on a POST, not the one checked here.
+  if ("x-http-method" in headers || "x-http-method-override" in headers) refuse(400, "X-HTTP-Method is not supported");
+  const { url, path } = parseTarget(target);
+  const { route, name, set, collection } = routeOf(path);
+  if (!route.methods.includes(method)) refuse(405, `${method} is not allowed here`);
+  if (route.rows && set.refuses.includes(method)) refuse(405, `The service does not allow ${method} on ${name}`);
+  const options = optionsOf(url, route);
+  if (options.has("$apply") && !set?.apply) refuse(400, "$apply is not supported here");
+  checkValues(options);
+  checkExpressions(options);
+  checkSearch(options);
+  const navs = navigationsIn(options);
+  if (navs > CAPS.navs) refuse(400, `At most ${CAPS.navs} navigations per request`);
+  // A list names how many rows it reads: else the mock answers with the whole set, up to 1,000 order
+  // items. The one list the apps read without $top names its rows by key (a multi-row action's rows).
+  if (method === "GET" && collection && !options.has("$top") && !options.has("$apply")) {
+    if (!(route.rows && listsKeys(set, options.get("$filter")))) refuse(400, "A list takes $top or a $filter of keys");
+  }
+  return {
+    method,
+    path,
+    fields: route.rows ? set.fields : route.fields,
+    addsTo: method === "POST" && route.rows ? name : undefined,
+    navs,
+  };
+}
+
+// ── Bodies ─────────────────────────────────────────────────────────────────────────────────────
+
+/** The methods that send no body. */
+export const BODYLESS = new Set(["GET", "HEAD", "DELETE"]);
+
+/** Checks a JSON body against the fields its target takes: the mock stores whatever it is sent. */
+function checkJson(text, fields) {
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    refuse(400, "The body is not JSON");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) refuse(400, "The body must be a JSON object");
+  for (const [name, value] of Object.entries(body)) {
+    const longest = fields?.get(name) ?? refuse(400, `${name} is not a field here`);
+    if (typeof value === "object" && value !== null) refuse(400, `${name} takes a single value`);
+    if (typeof value === "string" && value.length > longest) refuse(400, `${name} takes at most ${longest} characters`);
+  }
+}
+
+/**
+ * Checks the body of one request or of a $batch part: none on GET and DELETE; on a POST or a PATCH,
+ * JSON as its target takes. A POST to an action may also send none, as one without parameters does.
+ */
+function checkPayload({ method, fields, addsTo }, text, contentType) {
+  if (BODYLESS.has(method)) {
+    if (text !== "") refuse(400, `A ${method} has no body`);
+  } else if (text === "") {
+    // An empty POST to a set would add a row of defaults to the shared data.
+    if (method !== "POST" || addsTo) refuse(400, `A ${method} needs a JSON body`);
+  } else {
+    // The guard reads JSON only: the mock would read another type its own way.
+    if (!/^application\/json(?:;|$)/.test(contentType)) refuse(415, "A body is application/json");
+    checkJson(text, fields);
+  }
+}
+
+/**
+ * The requests of a multipart $batch body, read as the mock reads them but strictly: lines end in
+ * CRLF or LF, parts follow the boundary the Content-Type names, changesets nest one level, and each
+ * request is `METHOD target HTTP/1.1`, headers, an empty line and at most one line of body. Throws
+ * a Refusal for anything else, so the guard and the mock always see the same requests (the tests
+ * check this against the mock's own parser).
+ */
+export function batchRequests(text, contentType) {
+  const boundaryOf = (type) => /^multipart\/mixed;\s*boundary=([\w.-]{1,70})$/.exec(type ?? "")?.[1];
+  const outer = boundaryOf(contentType) ?? refuse(415, "A $batch is multipart/mixed with a boundary");
+  const bad = (why) => refuse(400, `Malformed $batch: ${why}`);
+  const lines = text.split(/\r?\n/);
+  const requests = [];
+  let at = 0;
+  const headers = () => {
+    const found = {};
+    for (let line = lines[at++]; line !== ""; line = lines[at++]) {
+      const [, name, value] = /^([A-Za-z][\w-]*):(.*)$/.exec(line ?? "") ?? bad("a header line is malformed");
+      found[name.toLowerCase()] = value.trim();
+    }
+    return found;
+  };
+  const request = (boundary) => {
+    const requestLine = /^(GET|POST|PATCH|PUT|DELETE) (\S+) HTTP\/1\.1$/.exec(lines[at++] ?? "");
+    const [, method, target] = requestLine ?? bad("a request line is not METHOD url HTTP/1.1");
+    const head = headers();
+    const body = [];
+    while (!lines[at]?.startsWith(`--${boundary}`)) {
+      if (at >= lines.length) bad("a part does not end");
+      body.push(lines[at++]);
+    }
+    if (body.slice(1).some(Boolean)) bad("a body is more than one line"); // the mock reads the first only
+    requests.push({ method, target, headers: head, body: body[0] ?? "" });
+  };
+  const multipart = (boundary, changeset) => {
+    if (lines[at++] !== `--${boundary}`) bad("it does not start with its boundary");
+    for (;;) {
+      const part = headers();
+      const inner = !changeset && boundaryOf(part["content-type"]);
+      if (inner) {
+        multipart(inner, true);
+        while (lines[at] === "") at++;
+      } else if (part["content-type"] === "application/http") request(boundary);
+      else bad("a part is neither application/http nor a changeset");
+      const line = lines[at++];
+      if (line === `--${boundary}--`) return;
+      if (line !== `--${boundary}`) bad("a part does not end at its boundary");
+    }
+  };
+  multipart(outer, false);
+  if (lines.slice(at).some(Boolean)) bad("text after the closing boundary");
+  return requests;
+}
+
+/**
+ * Checks the body of a request `check` let through. Returns the requests it makes: the parts of a
+ * $batch, each checked as a request of its own (together they get CAPS.navs), or the request itself.
+ */
+export function checkBody(request, text, contentType) {
+  if (request.path !== "$batch") {
+    checkPayload(request, text, contentType);
+    return [request];
+  }
+  const parts = batchRequests(text, contentType);
+  if (parts.length > CAPS.parts) refuse(400, `At most ${CAPS.parts} requests per $batch`);
+  const checked = parts.map((part) => {
+    const one = check(part.method, part.target, part.headers);
+    // Its parts would escape CAPS.parts and the navigations the parts share.
+    if (one.path === "$batch") refuse(400, "A $batch inside a $batch");
+    checkPayload(one, part.body, "application/json"); // the mock reads a part's body as JSON, whatever its type
+    return one;
+  });
+  if (checked.reduce((sum, one) => sum + one.navs, 0) > CAPS.navs) {
+    refuse(400, `At most ${CAPS.navs} navigations per $batch`);
+  }
+  return checked;
+}

@@ -1,0 +1,5 @@
+[
+  { "code": "EUR", "name": "Euro" },
+  { "code": "GBP", "name": "Pound sterling" },
+  { "code": "USD", "name": "US dollar" }
+]

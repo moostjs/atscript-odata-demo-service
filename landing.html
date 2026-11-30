@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roastery · Atscript OData demo service</title>
+<meta name="description" content="The OData v4 service behind the Atscript OData demos: a coffee roaster's wholesale desk.">
+<style>
+  :root { --violet: #471aec; --ink: #160e3a; --ink-2: #4a4270; --paper: #f8f6ff; --panel: #fff; --line: rgba(71, 26, 236, .14); --amber: #f2a516; }
+  @media (prefers-color-scheme: dark) {
+    :root { --violet: #b7a4ff; --ink: #f4f1ff; --ink-2: #c3bce3; --paper: #140e2d; --panel: #1a1436; --line: rgba(183, 164, 255, .14); --amber: #ffb938; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 16px 40px; }
+  h1 { font-size: 40px; line-height: 1.1; letter-spacing: -.02em; margin: 0 0 4px; }
+  h1 + p { color: var(--ink-2); margin-top: 0; font-size: 18px; }
+  h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .08em; color: var(--ink-2); margin: 36px 0 10px; }
+  a { color: var(--violet); }
+  code, .urls a { font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .note { border-left: 3px solid var(--amber); padding: 2px 0 2px 14px; }
+  .urls { list-style: none; padding: 0; margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .urls li { padding: 10px 14px; overflow-wrap: anywhere; }
+  .urls li + li { border-top: 1px solid var(--line); }
+  .urls span { display: block; color: var(--ink-2); font-size: 14px; }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Roastery</h1>
+  <p>The OData v4 service behind the <a href="https://odata.atscript.dev">Atscript OData</a> demos.</p>
+
+  <p>A coffee roaster's wholesale desk: coffees, cafés, orders and their items, five code lists, and a few
+    operations. Atscript OData connects OData services, such as those of SAP® systems, to Atscript UI and Moost;
+    both demos show the same screens over this service, one from the browser and one through a Moost server.</p>
+  <p>The service is the open-source mock server <code>@sap-ux/fe-mockserver-core</code> (Apache-2.0), serving one
+    EDMX file with seed data and a few handlers, behind a small guard.</p>
+  <p class="note">The data is shared: every visitor reads and writes the same rows. It resets every {{RESET_MINUTES}} minutes.</p>
+
+  <h2>The service</h2>
+  <ul class="urls">
+    <li><a href="/odata/v4/roastery/">/odata/v4/roastery/</a><span>The service root: its entity sets</span></li>
+    <li><a href="/odata/v4/roastery/$metadata">/odata/v4/roastery/$metadata</a><span>Types, operations and annotations</span></li>
+  </ul>
+
+  <h2>Try it</h2>
+  <ul class="urls">
+    <li><a href="/odata/v4/roastery/Coffees?$top=3">Coffees?$top=3</a><span>Three coffees</span></li>
+    <li><a href="/odata/v4/roastery/Orders?$filter=status_code eq 'C'&$orderby=orderDate desc&$top=10">Orders?$filter=status_code eq 'C'&amp;$orderby=orderDate desc&amp;$top=10</a><span>The ten newest confirmed orders</span></li>
+    <li><a href="/odata/v4/roastery/Orders(1091)?$expand=items">Orders(1091)?$expand=items</a><span>One order with its items</span></li>
+    <li><a href="/odata/v4/roastery/Orders?$apply=groupby((status_code,statusName),aggregate($count as orders))">Orders?$apply=groupby((status_code,statusName),aggregate($count as orders))</a><span>Orders per status</span></li>
+    <li><a href="/odata/v4/roastery/bestsellers(weeks=12,count=3)">bestsellers(weeks=12,count=3)</a><span>An unbound function: the three coffees ordered most in 12 weeks</span></li>
+  </ul>
+  <p>No CORS: call the service from a server, or from a page through a proxy on its own origin, as the apps do.</p>
+
+  <h2>The demos</h2>
+  <ul class="urls">
+    <li><a href="https://browser.demo.odata.atscript.dev">browser.demo.odata.atscript.dev</a><span>The page talks OData to the service with the browser client</span></li>
+    <li><a href="https://moost.demo.odata.atscript.dev">moost.demo.odata.atscript.dev</a><span>The page talks to a Moost server, which talks OData to the service</span></li>
+    <li><a href="https://github.com/moostjs/atscript-odata-demo-service">github.com/moostjs/atscript-odata-demo-service</a><span>The source of this service</span></li>
+  </ul>
+
+  <footer>
+    SAP, SAP S/4HANA, SAP Fiori, SAPUI5, SAP BTP and other SAP products and services mentioned herein, as well as
+    their respective logos, are trademarks or registered trademarks of SAP SE (or an SAP affiliate company) in Germany
+    and other countries. Atscript OData is an independent open-source project and is not affiliated with, sponsored
+    or endorsed by SAP SE.
+  </footer>
+</main>
+</body>
+</html>
