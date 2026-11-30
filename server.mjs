@@ -1,5 +1,7 @@
 // The Roastery OData v4 service: the open-source mock server @sap-ux/fe-mockserver-core (Apache-2.0)
-// serving ./service, behind the guard in guard.mjs.
+// serving ./service, behind the guard in guard.mjs. ./service holds the $metadata the mock serves as
+// it is (roastery.xml, which guard.mjs also reads its allowlists from), the rows of the code lists
+// (*.json), the seed of the four writable sets (seed/*.json) and the handlers (*.js).
 //
 //   pnpm start    env: PORT (4010), HOST (127.0.0.1), RESET_MINUTES (30), RESET_TOKEN (random),
 //                      TRUSTED_CLIENTS (none; see clientOf below)

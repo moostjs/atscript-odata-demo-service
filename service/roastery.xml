@@ -1,12 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-  Roastery: the OData v4 service of the Atscript OData demo. A coffee roaster's wholesale desk:
-  coffees, cafés, orders and their items, plus five read-only code lists.
-
-  This file is the service's $metadata. The mock server serves it as it is, with the rows of
-  Countries.json … Currencies.json and seed/*.json, and the handlers of Coffees.js, Orders.js, …
-  Most of it is annotations: labels, texts next to codes, value lists, capabilities, availability.
--->
 <edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
   <edmx:Reference Uri="https://oasis-tcs.github.io/odata-vocabularies/vocabularies/Org.OData.Core.V1.xml">
     <edmx:Include Alias="Core" Namespace="Org.OData.Core.V1"/>
