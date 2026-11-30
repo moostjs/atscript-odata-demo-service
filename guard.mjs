@@ -3,20 +3,12 @@
 // The mock (@sap-ux/fe-mockserver-core) is a development tool. It routes case-insensitively, takes
 // trailing slashes, decodes some values twice, stores whatever a write sends and runs any query it
 // can parse, whatever that costs. So the guard does not look for bad requests. It lets through the
-// requests the two apps send, in one canonical form, and caps what they may cost. `check()` takes a
-// request through these steps in order, and the first that fails answers:
+// requests the two apps send, in one canonical form, and caps what they may cost.
 //
-//  1. Canonical form (parseTarget). The URL must already be what `new URL()` makes of it (no `.` or
-//     `..`, no backslash), with no empty segment, no trailing slash (but the service root's), no `%25`
-//     and no broken percent-encoding. Without `%25` a value decoded once more stays the same, so the
-//     mock reads exactly what the guard checked.
-//  2. Allowlists, case-sensitive, read from the EDMX: the paths (ROUTES, routeOf) with each set's own
-//     keys and navigations, the methods each takes, and the query options (optionsOf).
-//  3. The values the apps send (checkValues), caps on what an expression or a $search costs the mock
-//     (checkExpressions, checkSearch, navigationsIn), and a $top on every list.
-// `checkBody()` then checks a JSON body against the fields its target takes, each string within its
-// MaxLength (checkPayload), or parses a $batch strictly (batchRequests) and puts each of its parts
-// through `check()` and `checkPayload()` as a request of its own.
+// `check()` takes a request through its canonical form (parseTarget), the allowlists read from the
+// EDMX (routeOf, optionsOf) and the caps (checkValues, checkExpressions, checkSearch), in that order;
+// the first that fails answers. `checkBody()` then checks a JSON body (checkPayload), or parses a
+// $batch strictly (batchRequests) and checks each part as a request of its own.
 //
 // Every limit is in the three tables below. server.mjs enforces the body size, ROWS and RATES.
 import { readFileSync } from "node:fs";
@@ -31,7 +23,7 @@ export const CAPS = {
   query: 4096, // characters of query string; the longest the apps send is ~1.2 KB (the Sold column)
   depth: 8, // how deep parentheses nest in an expression: the mock's parsers recurse once per level
   lambdas: 1, // any() or all(): each nested one multiplies the work (12 s for a 250-byte $filter)
-  path: 2, // segments of a path in an expression (`cafe/name`): each joins rows (20 ran out of memory)
+  path: 2, // segments of a path in an expression (`cafe/name`): each joins rows (20 run it out of memory)
   expand: 2, // levels of $expand (`items($expand=coffee)` is 2): nested ones grow the answer exponentially
   navs: 5, // navigations named in $expand, $filter, $orderby, $apply and $select: each reads another set
   search: 100, // characters of $search; the apps send one quoted word or phrase (`"Geisha"`)
@@ -194,6 +186,7 @@ const BASE = new URL(`http://service${ROOT}/`);
 
 /** The URL and the path of a target (`Coffees(3)?$top=1`), refused unless the mock will read it as checked. */
 function parseTarget(target) {
+  // Without `%25`, a value the mock decodes once more stays the same: it reads exactly what was checked.
   if (/%25|%(?![\dA-Fa-f]{2})/.test(target)) refuse(400, "Double or broken percent-encoding");
   // `sap-client` anywhere in a URL makes the mock keep another copy of the data, one per value.
   if (target.includes("sap-client")) refuse(400, "sap-client is not supported");

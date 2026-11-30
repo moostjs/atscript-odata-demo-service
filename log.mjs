@@ -17,7 +17,7 @@ let lines = 0;
 let dropped = 0;
 
 /** A console method that writes each call to `stream` as one line, within LOG. */
-export function lineLogger(stream = process.stderr) {
+export function lineLogger(stream) {
   return (...args) => {
     const now = Math.floor(Date.now() / 60_000);
     if (now !== minute) {

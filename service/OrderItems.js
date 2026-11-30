@@ -1,6 +1,6 @@
 // Order items: the coffee's name and price on save, no more than the stock, at most 20 to an order,
 // no changes once the order is confirmed, and the order's total follows its items.
-const { seed, derive, round2, rowOf, rowsOf, fail, checkToken, created, writeRow } = require("./lib");
+const { seed, derive, totalOf, rowOf, itemsOf, fail, checkToken, created, writeRow } = require("./lib");
 
 /** An order's items, at most: this also keeps an order expanded with its items small. */
 const MAX_ITEMS = 20;
@@ -9,8 +9,7 @@ const MAX_ITEMS = 20;
 async function openOrder(mock, ID, req) {
   const order = await rowOf(mock, "Orders", { ID }, req);
   if (!order) fail(mock, 400, "NO_ORDER", `There is no order ${ID}`, "order_ID");
-  const state = order.statusName.toLowerCase();
-  if (!order.canConfirm) fail(mock, 400, "ORDER_LOCKED", `Order ${ID} is ${state}; its items are locked`);
+  if (!order.canConfirm) fail(mock, 400, "ORDER_LOCKED", `Order ${ID} is ${order.statusName.toLowerCase()}; its items are locked`);
 }
 
 async function check(mock, row, req) {
@@ -26,8 +25,7 @@ async function check(mock, row, req) {
 
 /** The order's total is the sum of its items, so the order's version token changes with them. */
 async function retotal(mock, ID, req) {
-  const items = (await rowsOf(mock, "OrderItems", req)).filter((item) => item.order_ID === ID);
-  await writeRow(mock, "Orders", { ID }, { total: round2(items.reduce((sum, item) => sum + item.amount, 0)) }, req);
+  await writeRow(mock, "Orders", { ID }, { total: totalOf(await itemsOf(mock, ID, req)) }, req);
 }
 
 function afterWrite(_keys, row, req) {
@@ -40,7 +38,7 @@ module.exports = {
   async onBeforeAddEntry(_keys, row, req) {
     created(row, req);
     await check(this, row, req);
-    const items = (await rowsOf(this, "OrderItems", req)).filter((item) => item.order_ID === row.order_ID).length;
+    const items = (await itemsOf(this, row.order_ID, req)).length;
     if (items >= MAX_ITEMS) fail(this, 400, "ORDER_FULL", `Order ${row.order_ID} has ${items} items, the most an order holds`);
   },
 

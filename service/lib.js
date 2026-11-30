@@ -12,6 +12,8 @@ const statuses = names("OrderStatuses.json");
 
 const now = () => new Date().toISOString();
 const round2 = (n) => Math.round(n * 100) / 100;
+/** An order's total: the sum of its items' amounts. */
+const totalOf = (items) => round2(items.reduce((sum, item) => sum + item.amount, 0));
 
 /** An order's status with its text and the actions it allows (Core.OperationAvailable). */
 const status = (code) => ({
@@ -74,8 +76,7 @@ function seed() {
     Object.assign(order, { country_code: shipTo.country_code, city: shipTo.city });
     for (const date of ["orderDate", "deliveryDate"]) order[date] = shift(order[date]);
     derive.order(order, shipTo);
-    const items = OrderItems.filter((item) => item.order_ID === order.ID);
-    order.total = round2(items.reduce((sum, item) => sum + item.amount, 0));
+    order.total = totalOf(OrderItems.filter((item) => item.order_ID === order.ID));
   }
   return { Coffees, Cafes, Orders, OrderItems };
 }
@@ -84,6 +85,7 @@ function seed() {
 const table = (mock, name) => mock.base.getEntityInterface(name);
 const rowOf = async (mock, name, keys, req) => (await (await table(mock, name)).fetchEntries(keys, req))[0];
 const rowsOf = async (mock, name, req) => (await table(mock, name)).getAllEntries(req, true);
+const itemsOf = async (mock, orderID, req) => (await rowsOf(mock, "OrderItems", req)).filter((item) => item.order_ID === orderID);
 
 /** A refusal as OData clients read it: the status, a code, the message and the field it is about. */
 function fail(mock, status, code, message, target) {
@@ -140,5 +142,5 @@ async function writeRow(mock, name, keys, patch, req) {
 }
 
 module.exports = {
-  seed, derive, status, now, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow,
+  seed, derive, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, fail, info, checkToken, created, writeRow,
 };

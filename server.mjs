@@ -63,8 +63,8 @@ await mock.isReady;
 const router = mock.getRouter();
 const service = mock.getServiceRegistry().getService(ROOT);
 // The mock looks up each literal of a $filter as a property, again for every row, and the EDMX converter
-// keeps each miss in `diagnostics`, which nothing reads or clears, a reset neither: one read of the Sold
-// column kept 3.6 MB, and a long session ran out of memory. The misses are dropped.
+// keeps each miss in `diagnostics`, which nothing reads or clears, not even a reset: one read of the Sold
+// column adds 3.6 MB that stay. The misses are dropped.
 service.getMetadata().metadata.diagnostics.push = () => 0;
 const landing = readFileSync(file("landing.html"), "utf8").replaceAll("{{RESET_MINUTES}}", String(RESET_MINUTES));
 

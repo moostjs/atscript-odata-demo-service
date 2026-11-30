@@ -1,6 +1,6 @@
 // Orders: the café and the dates are checked on save, a shipped, delivered or cancelled order no
 // longer changes, and the order's actions: confirm, ship (the beans leave the stock) and cancel.
-const { seed, derive, status, now, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } = require("./lib");
+const { seed, derive, status, now, rowOf, itemsOf, existing, fail, info, checkToken, created, writeRow } = require("./lib");
 
 async function check(mock, row, req) {
   const cafe = await rowOf(mock, "Cafes", { ID: row.cafe_ID }, req);
@@ -42,7 +42,7 @@ module.exports = {
   async executeAction(action, data, keys, req) {
     const order = await existing(this, "Orders", keys, req);
     checkToken(this, order, req);
-    const items = (await rowsOf(this, "OrderItems", req)).filter((item) => item.order_ID === order.ID);
+    const items = await itemsOf(this, order.ID, req);
     switch (action.name) {
       case "confirm":
         if (!order.canConfirm) fail(this, 400, "NOT_NEW", `${isNow(order)}; only a new order is confirmed`);
