@@ -9,7 +9,8 @@
 // At most CAPS.inFlight requests are in progress at once; one more is a 503. A request goes through,
 // in this order (admit), with the limits in guard.mjs:
 //  1. the guard's check of its URL and headers, and no body on GET, HEAD or DELETE;
-//  2. the rate limits per client (RATES, with aooth's RateLimiter in memory), on the headers alone;
+//  2. the rate limits per client (RATES, with aooth's RateLimiter in memory), on the headers alone,
+//     and at most CAPS.clientInFlight of the client's requests in progress, else a 503;
 //  3. its body, read here (at most CAPS.body) and checked by the guard; each part of a $batch is
 //     checked as a request and charged as one;
 //  4. room in the set for a new row (ROWS), then the mock.
@@ -25,7 +26,7 @@ import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
 import { BODYLESS, CAPS, RATE_STORE, RATES, ROOT, ROWS, Refusal, check, checkBody } from "./guard.mjs";
 import { lineLogger } from "./log.mjs";
-import { addressOf, clientOf } from "./visitor.mjs";
+import { addressList, clientOf } from "./visitor.mjs";
 
 // One short line an entry, a few a minute (log.mjs): the mock's parsers log whole error objects.
 console.error = console.warn = lineLogger(process.stderr);
@@ -109,7 +110,7 @@ async function readBody(req) {
 // Whom the rate limits count (clientOf in visitor.mjs). TRUSTED_CLIENTS lists, comma-separated, the
 // addresses of clients that limit each visitor themselves, such as an app server in front of the
 // service: a request of their own, naming no visitor, spends only the budgets all clients share.
-const TRUSTED = new Set((process.env.TRUSTED_CLIENTS ?? "").split(",").map(addressOf).filter(Boolean));
+const TRUSTED = addressList(process.env.TRUSTED_CLIENTS);
 /** The client a request counts against, or undefined for a trusted client's own request. */
 const clientOfRequest = (req) => clientOf(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUSTED);
 
@@ -154,8 +155,24 @@ async function checkRoom(requests) {
 
 const WRITES = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
+const busy = () => new Refusal(503, "The service is busy; try again in a moment", { "retry-after": "1" });
+const clientsInFlight = new Map(); // client → its requests in progress
+
+/** Counts a request against its client's CAPS.clientInFlight until its response closes, or throws a 503. */
+function hold(client, res) {
+  if (res.closed) return; // the client is gone already
+  const count = clientsInFlight.get(client) ?? 0;
+  if (count >= CAPS.clientInFlight) throw busy();
+  clientsInFlight.set(client, count + 1);
+  res.on("close", () => {
+    const left = clientsInFlight.get(client) - 1;
+    if (left) clientsInFlight.set(client, left);
+    else clientsInFlight.delete(client);
+  });
+}
+
 /** Steps 1 to 4 above, for a request to the service: throws a Refusal, or leaves `req` ready for the mock. */
-async function admit(req) {
+async function admit(req, res) {
   const { method, url, headers } = req;
   const request = check(method, url.slice(ROOT.length + 1), headers);
   // The guard reads no body on these, so the mock's own body parser would read one nothing checked.
@@ -164,6 +181,8 @@ async function admit(req) {
   const client = clientOfRequest(req);
   const batch = request.path === "$batch";
   await charge(client, { burst: 1, requests: 1, writes: WRITES.has(method) && !batch ? 1 : 0 });
+  // A trusted client's own requests, for all its visitors, count only against CAPS.inFlight.
+  if (client !== undefined) hold(client, res);
 
   let requests = [request];
   if (!BODYLESS.has(method)) {
@@ -191,7 +210,7 @@ let inFlight = 0; // requests from admission until their response closes
 const server = createServer(async (req, res) => {
   try {
     // Each may hold a body of up to CAPS.body, so their number is capped for all clients together.
-    if (inFlight >= CAPS.inFlight) throw new Refusal(503, "The service is busy; try again in a moment", { "retry-after": "1" });
+    if (inFlight >= CAPS.inFlight) throw busy();
     inFlight++;
     res.on("close", () => inFlight--);
     const { method, url, headers } = req;
@@ -211,7 +230,7 @@ const server = createServer(async (req, res) => {
     }
     if (!url.startsWith(`${ROOT}/`)) throw new Refusal(404, "Not found");
 
-    await admit(req);
+    await admit(req, res);
     errorsAsJson(res);
     router(req, res, (err) => {
       if (res.headersSent) return res.end();
@@ -247,4 +266,5 @@ process.on("unhandledRejection", (err) => console.error("unhandledRejection:", e
 // A slow client (slowloris) holds a socket at most this long.
 server.headersTimeout = 10_000;
 server.requestTimeout = 20_000;
+server.connectionsCheckingInterval = 1000; // how often Node checks the two: a stalled body is cut within a second
 server.listen(PORT, HOST, () => console.log(`Roastery service on http://${HOST}:${PORT}${ROOT}/`));

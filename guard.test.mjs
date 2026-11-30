@@ -15,7 +15,7 @@ import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
 import { CAPS, RATE_STORE, RATES, ROWS, batchRequests } from "./guard.mjs";
 import { LOG, lineLogger } from "./log.mjs";
-import { addressOf, clientOf, visitorOf } from "./visitor.mjs";
+import { addressList, clientOf, visitorOf } from "./visitor.mjs";
 
 const TOKEN = "test-token";
 const MEMORY_PROBE = 'data:text/javascript,process.on("message",()=>{gc();gc();process.send(process.memoryUsage().heapUsed)})';
@@ -81,6 +81,27 @@ const json = async (method, path, body, headers = {}) => {
   const res = await send(method, R + path, { headers: { ...JSON_TYPE, ...headers }, body: body && JSON.stringify(body) });
   return { ...res, data: res.text ? JSON.parse(res.text) : undefined };
 };
+/** `n` calls of `request`, one after another: a client has at most CAPS.clientInFlight in progress. */
+const inTurn = async (n, request) => {
+  const answers = [];
+  for (let i = 0; i < n; i++) answers.push(await request());
+  return answers;
+};
+/** A $batch that sends its headers and stalls in its body, as `ip` (null: no X-Forwarded-For). It
+ *  resolves once the service admits it (100 Continue, with `expect`) or answers. */
+const stall = ({ expect = true, ip = newVisitor(), to = port } = {}) =>
+  new Promise((resolve, reject) => {
+    const socket = connect(to, "127.0.0.1");
+    socket.on("error", reject);
+    socket.once("data", (data) => resolve({ socket, answer: String(data) }));
+    const forwarded = ip === null ? "" : `X-Forwarded-For: ${ip}\r\n`;
+    socket.write(
+      `POST ${R}$batch HTTP/1.1\r\nHost: x\r\n${forwarded}Content-Type: ${BATCH_TYPE["content-type"]}\r\n` +
+        `Content-Length: 1000\r\n${expect ? "Expect: 100-continue\r\n" : ""}\r\n`,
+    );
+  });
+/** The service's JSON 503, as its raw answer starts. */
+const BUSY = /^HTTP\/1\.1 503 [^]*application\/json/;
 
 /** A $batch body as the clients write it. An item is [method, target, body?, headers?]; an array of items is a changeset. */
 function batchBody(items) {
@@ -458,11 +479,11 @@ test("counts an IPv6 visitor by its /64, an IPv4 one by its address", async () =
   // the burst cap is 20 a second: 20 requests from one address of a /64, then the 21st from another
   await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000))); // at the start of a second
   const from = (ip) => send("GET", R + "Currencies?$top=1", {}, ip);
-  const first = await Promise.all(Array.from({ length: 20 }, () => from("2001:db8:1:2::1")));
+  const first = await inTurn(20, () => from("2001:db8:1:2::1"));
   assert.ok(first.every((res) => res.status === 200));
   assert.equal((await from("2001:db8:1:2:ffff:ffff:ffff:ffff")).status, 429); // the same /64
   assert.equal((await from("2001:db8:1:3::1")).status, 200); // the next /64
-  await Promise.all(Array.from({ length: 20 }, () => from("203.0.113.1")));
+  await inTurn(20, () => from("203.0.113.1"));
   assert.equal((await from("203.0.113.2")).status, 200); // IPv4 neighbours are visitors of their own
 });
 
@@ -482,9 +503,9 @@ test("counts a client's own requests by its address, unless TRUSTED_CLIENTS list
   try {
     const from = (to, ip) => send("GET", R + "Currencies?$top=1", { to }, ip);
     await from(trusted.port); // warm up, as a visitor of its own
-    // the burst cap is 20 a second: 20 requests at once, then the 21st, all at the start of a second
+    // the burst cap is 20 a second: 20 requests, then the 21st, all at the start of a second
     const twentyOne = async (to, ip) => {
-      const first = await Promise.all(Array.from({ length: 20 }, () => from(to, ip)));
+      const first = await inTurn(20, () => from(to, ip));
       assert.ok(first.every((res) => res.status === 200));
       return (await from(to, ip)).status;
     };
@@ -497,6 +518,13 @@ test("counts a client's own requests by its address, unless TRUSTED_CLIENTS list
     assert.deepEqual({ untrusted, own, named }, { untrusted: 429, own: 200, named: 429 });
     // the guard still checks a trusted client's requests
     assert.equal((await send("GET", R + "OrderItems", { to: trusted.port }, null)).status, 400);
+    // its own requests in progress are not held to CAPS.clientInFlight
+    const held = await Promise.all(Array.from({ length: CAPS.clientInFlight }, () => stall({ ip: null, to: trusted.port })));
+    try {
+      assert.equal((await send("GET", R + "Currencies?$top=1", { to: trusted.port }, null)).status, 200);
+    } finally {
+      held.forEach(({ socket }) => socket.destroy());
+    }
     // and its own calls of the reset route share one budget, so guesses stay slow
     const left = 60_000 - (Date.now() % 60_000);
     if (left < 2000) await new Promise((resolve) => setTimeout(resolve, left)); // all in one minute's window
@@ -509,7 +537,7 @@ test("counts a client's own requests by its address, unless TRUSTED_CLIENTS list
 });
 
 test("counts a request against the visitor a loopback or trusted peer names, else against the peer", () => {
-  const trusted = new Set(["10.0.0.5"]);
+  const trusted = addressList("10.0.0.5");
   const cases = [
     // [peer, X-Forwarded-For, the client counted]
     ["203.0.113.5", undefined, "203.0.113.5"],
@@ -535,38 +563,50 @@ test("counts a request against the visitor a loopback or trusted peer names, els
     ["10.0.0.5", "198.51.100.7, ", "10.0.0.5"],
   ];
   for (const [peer, header, client] of cases) assert.equal(clientOf(peer, header, trusted), client, `${peer} ${header}`);
-  // TRUSTED_CLIENTS entries are spelled as a peer is
-  assert.equal(addressOf(" ::FFFF:10.0.0.5 "), "10.0.0.5");
-  assert.equal(addressOf("2001:DB8::1"), "2001:db8::1");
+  // a TRUSTED_CLIENTS entry matches its address in any spelling
+  const listed = addressList(" 2001:DB8:0:0::1 , ::FFFF:10.0.0.6,");
+  for (const peer of ["2001:db8::1", "10.0.0.6", "::ffff:10.0.0.6"]) assert.equal(clientOf(peer, undefined, listed), undefined, peer);
 });
 
-test("answers 503 to one more request while CAPS.inFlight are in progress, before it reads its body", async () => {
-  // A $batch that sends its headers and stalls in its body, from a visitor of its own; `ready` once
-  // the service admits it (100 Continue) or answers.
-  const stall = (expect) =>
-    new Promise((resolve, reject) => {
-      const socket = connect(port, "127.0.0.1");
-      socket.on("error", reject);
-      socket.once("data", (data) => resolve({ socket, answer: String(data) }));
-      socket.write(
-        `POST ${R}$batch HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: ${newVisitor()}\r\n` +
-          `Content-Type: ${BATCH_TYPE["content-type"]}\r\nContent-Length: 1000\r\n${expect ? "Expect: 100-continue\r\n" : ""}\r\n`,
-      );
-    });
-  const stalled = await Promise.all(Array.from({ length: CAPS.inFlight }, () => stall(true)));
-  try {
-    const { socket, answer } = await stall(false);
-    stalled.push({ socket });
-    assert.match(answer, /^HTTP\/1\.1 503 [^]*application\/json/);
-  } finally {
-    stalled.forEach(({ socket }) => socket.destroy());
-  }
+/** Sends a GET as `ip` until it is served, at most 20 times: the service is free again. */
+async function servedAgain(ip = newVisitor()) {
   let res;
   for (let i = 0; i < 20 && res?.status !== 200; i++) {
     await new Promise((resolve) => setTimeout(resolve, 25));
-    res = await send("GET", R + "Currencies?$top=1");
+    res = await send("GET", R + "Currencies?$top=1", {}, ip);
   }
-  assert.equal(res.status, 200);
+  return res.status;
+}
+
+test("answers 503 to a client's request past CAPS.clientInFlight in progress, before it reads its body", async () => {
+  const ip = newVisitor();
+  const held = await Promise.all(Array.from({ length: CAPS.clientInFlight }, () => stall({ ip })));
+  try {
+    const { socket, answer } = await stall({ expect: false, ip });
+    held.push({ socket });
+    assert.match(answer, BUSY);
+    assert.equal((await send("GET", R + "Currencies?$top=1")).status, 200); // another visitor is served
+  } finally {
+    held.forEach(({ socket }) => socket.destroy());
+  }
+  assert.equal(await servedAgain(ip), 200);
+});
+
+test("answers 503 to one more request while CAPS.inFlight are in progress, before it reads its body", async () => {
+  const stalled = [];
+  try {
+    // in waves of 64, so the connections fit in the listen backlog
+    while (stalled.length < CAPS.inFlight) {
+      const wave = Math.min(64, CAPS.inFlight - stalled.length);
+      stalled.push(...(await Promise.all(Array.from({ length: wave }, () => stall()))));
+    }
+    const { socket, answer } = await stall({ expect: false });
+    stalled.push({ socket });
+    assert.match(answer, BUSY);
+  } finally {
+    stalled.forEach(({ socket }) => socket.destroy());
+  }
+  assert.equal(await servedAgain(), 200);
 });
 
 test("keeps the shared write budget while fresh /64s fill the rate limiter's store", async () => {

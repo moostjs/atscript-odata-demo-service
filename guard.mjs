@@ -20,7 +20,8 @@ export const ROOT = "/odata/v4/roastery";
 
 /** What one request may cost the mock, and how many may be in progress at once. The parts of a $batch share `navs`. */
 export const CAPS = {
-  inFlight: 64, // requests in progress at once, from all clients together: one more is a 503
+  inFlight: 512, // requests in progress at once, from all clients: 128 MB of bodies at most; one more is a 503
+  clientInFlight: 6, // of those, from one client; a trusted client's own requests count only in inFlight
   body: 256 * 1024, // bytes of a body: held in memory and parsed first; the apps' largest (an action on 100 rows) is ~65 KB
   query: 4096, // characters of query string; the longest the apps send is ~1.2 KB (the Sold column)
   depth: 8, // how deep parentheses nest in an expression: the mock's parsers recurse once per level
