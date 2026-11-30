@@ -81,12 +81,6 @@ const json = async (method, path, body, headers = {}) => {
   const res = await send(method, R + path, { headers: { ...JSON_TYPE, ...headers }, body: body && JSON.stringify(body) });
   return { ...res, data: res.text ? JSON.parse(res.text) : undefined };
 };
-/** `n` calls of `request`, one after another: a client has at most CAPS.clientInFlight in progress. */
-const inTurn = async (n, request) => {
-  const answers = [];
-  for (let i = 0; i < n; i++) answers.push(await request());
-  return answers;
-};
 /** A $batch that sends its headers and stalls in its body, as `ip` (null: no X-Forwarded-For). It
  *  resolves once the service admits it (100 Continue, with `expect`) or answers. */
 const stall = ({ expect = true, ip = newVisitor(), to = port } = {}) =>
@@ -100,8 +94,9 @@ const stall = ({ expect = true, ip = newVisitor(), to = port } = {}) =>
         `Content-Length: 1000\r\n${expect ? "Expect: 100-continue\r\n" : ""}\r\n`,
     );
   });
-/** The service's JSON 503, as its raw answer starts. */
+/** The service's JSON 503 and 429, as their raw answers start. */
 const BUSY = /^HTTP\/1\.1 503 [^]*application\/json/;
+const TOO_MANY = /^HTTP\/1\.1 429 [^]*application\/json/;
 
 /** A $batch body as the clients write it. An item is [method, target, body?, headers?]; an array of items is a changeset. */
 function batchBody(items) {
@@ -479,11 +474,11 @@ test("counts an IPv6 visitor by its /64, an IPv4 one by its address", async () =
   // the burst cap is 20 a second: 20 requests from one address of a /64, then the 21st from another
   await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000))); // at the start of a second
   const from = (ip) => send("GET", R + "Currencies?$top=1", {}, ip);
-  const first = await inTurn(20, () => from("2001:db8:1:2::1"));
+  const first = await Promise.all(Array.from({ length: 20 }, () => from("2001:db8:1:2::1")));
   assert.ok(first.every((res) => res.status === 200));
   assert.equal((await from("2001:db8:1:2:ffff:ffff:ffff:ffff")).status, 429); // the same /64
   assert.equal((await from("2001:db8:1:3::1")).status, 200); // the next /64
-  await inTurn(20, () => from("203.0.113.1"));
+  await Promise.all(Array.from({ length: 20 }, () => from("203.0.113.1")));
   assert.equal((await from("203.0.113.2")).status, 200); // IPv4 neighbours are visitors of their own
 });
 
@@ -503,9 +498,9 @@ test("counts a client's own requests by its address, unless TRUSTED_CLIENTS list
   try {
     const from = (to, ip) => send("GET", R + "Currencies?$top=1", { to }, ip);
     await from(trusted.port); // warm up, as a visitor of its own
-    // the burst cap is 20 a second: 20 requests, then the 21st, all at the start of a second
+    // the burst cap is 20 a second: 20 requests at once, then the 21st, all at the start of a second
     const twentyOne = async (to, ip) => {
-      const first = await inTurn(20, () => from(to, ip));
+      const first = await Promise.all(Array.from({ length: 20 }, () => from(to, ip)));
       assert.ok(first.every((res) => res.status === 200));
       return (await from(to, ip)).status;
     };
@@ -578,13 +573,14 @@ async function servedAgain(ip = newVisitor()) {
   return res.status;
 }
 
-test("answers 503 to a client's request past CAPS.clientInFlight in progress, before it reads its body", async () => {
+test("answers 429 to a client's request past CAPS.clientInFlight in progress, before it reads its body", async () => {
   const ip = newVisitor();
   const held = await Promise.all(Array.from({ length: CAPS.clientInFlight }, () => stall({ ip })));
   try {
     const { socket, answer } = await stall({ expect: false, ip });
     held.push({ socket });
-    assert.match(answer, BUSY);
+    assert.match(answer, TOO_MANY);
+    assert.match(answer, /\r\nretry-after: 1\r\n/i);
     assert.equal((await send("GET", R + "Currencies?$top=1")).status, 200); // another visitor is served
   } finally {
     held.forEach(({ socket }) => socket.destroy());

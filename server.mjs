@@ -10,7 +10,7 @@
 // in this order (admit), with the limits in guard.mjs:
 //  1. the guard's check of its URL and headers, and no body on GET, HEAD or DELETE;
 //  2. the rate limits per client (RATES, with aooth's RateLimiter in memory), on the headers alone,
-//     and at most CAPS.clientInFlight of the client's requests in progress, else a 503;
+//     and at most CAPS.clientInFlight of the client's requests in progress, else a 429;
 //  3. its body, read here (at most CAPS.body) and checked by the guard; each part of a $batch is
 //     checked as a request and charged as one;
 //  4. room in the set for a new row (ROWS), then the mock.
@@ -158,11 +158,11 @@ const WRITES = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 const busy = () => new Refusal(503, "The service is busy; try again in a moment", { "retry-after": "1" });
 const clientsInFlight = new Map(); // client → its requests in progress
 
-/** Counts a request against its client's CAPS.clientInFlight until its response closes, or throws a 503. */
+/** Counts a request against its client's CAPS.clientInFlight until its response closes, or throws a 429. */
 function hold(client, res) {
   if (res.closed) return; // the client is gone already
   const count = clientsInFlight.get(client) ?? 0;
-  if (count >= CAPS.clientInFlight) throw busy();
+  if (count >= CAPS.clientInFlight) throw new Refusal(429, "Too many requests; try again in 1 s", { "retry-after": "1" });
   clientsInFlight.set(client, count + 1);
   res.on("close", () => {
     const left = clientsInFlight.get(client) - 1;
