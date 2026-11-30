@@ -17,15 +17,15 @@ pnpm install
 pnpm start      # or: pnpm dev, which restarts when a file changes
 ```
 
-Then open <http://localhost:4004/>, a page with sample requests, or the service's
-<http://localhost:4004/odata/v4/roastery/$metadata>. If port 4004 is taken, set another: `PORT=4010 pnpm start`.
+Then open <http://localhost:4010/>, a page with sample requests, or the service's
+<http://localhost:4010/odata/v4/roastery/$metadata>. If port 4010 is taken, set another: `PORT=4011 pnpm start`.
 
 Both apps read the service's URL from `ODATA_URL`, in the shell or in their `.env.local`:
 
 - [atscript-odata-demo-browser](https://github.com/moostjs/atscript-odata-demo-browser), where the page talks OData to
-  the service: `ODATA_URL=http://localhost:4004/odata/v4/roastery pnpm dev`
+  the service: `ODATA_URL=http://localhost:4010/odata/v4/roastery pnpm dev`
 - [atscript-odata-demo-moost](https://github.com/moostjs/atscript-odata-demo-moost), where a Moost server talks OData to
-  it: `ODATA_URL=http://localhost:4004/odata/v4/roastery pnpm dev`
+  it: `ODATA_URL=http://localhost:4010/odata/v4/roastery pnpm dev`
 
 The service sends no CORS headers, so a page reaches it through a proxy on the page's own origin, as the browser app's
 dev server does.

@@ -1,7 +1,7 @@
 // The Roastery OData v4 service: the open-source mock server @sap-ux/fe-mockserver-core (Apache-2.0)
 // serving ./service, behind the guard in guard.mjs.
 //
-//   pnpm start    env: PORT (4004), HOST (127.0.0.1), RESET_MINUTES (30), RESET_TOKEN (random),
+//   pnpm start    env: PORT (4010), HOST (127.0.0.1), RESET_MINUTES (30), RESET_TOKEN (random),
 //                      TRUSTED_CLIENTS (none; see clientOf below)
 //
 // A request goes through, in this order (admit), with the limits in guard.mjs:
@@ -41,7 +41,7 @@ class LoadOnce extends FileSystemLoader {
   }
 }
 
-const PORT = Number(process.env.PORT ?? 4004);
+const PORT = Number(process.env.PORT ?? 4010);
 const HOST = process.env.HOST ?? "127.0.0.1";
 const RESET_MINUTES = Number(process.env.RESET_MINUTES ?? 30);
 const RESET_TOKEN = process.env.RESET_TOKEN || randomUUID();
