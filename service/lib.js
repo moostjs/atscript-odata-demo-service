@@ -24,9 +24,23 @@ const status = (code) => ({
   canCancel: code === "N" || code === "C",
 });
 
-/** The fields the service computes, set again on every write: texts next to codes, totals, the stamp. */
+/**
+ * The fields that always hold a value, and the value a write that leaves one out (or sends null) stores: their
+ * DefaultValue in the EDMX. The mock fills those in too, but `created` sets what was not sent to null.
+ */
+const DEFAULTS = {
+  coffee: { roastLevel: 3, stockKg: 0, active: true, notes: "" },
+  cafe: { city: "" },
+  order: { city: "", note: "" },
+};
+const withDefaults = (row, defaults) => {
+  for (const [name, value] of Object.entries(defaults)) row[name] ??= value;
+};
+
+/** The fields the service computes, set again on every write: texts next to codes, totals, the stamp, the defaults. */
 const derive = {
   coffee(row) {
+    withDefaults(row, DEFAULTS.coffee);
     for (const name of ["price", "costPrice", "score"]) if (row[name] != null) row[name] = Number(row[name]);
     row.originName = countries.get(row.origin_code) ?? null;
     row.regionName = regions.get(row.region_code) ?? null;
@@ -35,10 +49,12 @@ const derive = {
     row.modifiedAt = now();
   },
   cafe(row) {
+    withDefaults(row, DEFAULTS.cafe);
     row.countryName = countries.get(row.country_code) ?? null;
     row.modifiedAt = now();
   },
   order(row, cafe) {
+    withDefaults(row, DEFAULTS.order);
     Object.assign(row, status(row.status_code));
     row.cafeName = cafe.name;
     row.countryName = countries.get(row.country_code) ?? null;

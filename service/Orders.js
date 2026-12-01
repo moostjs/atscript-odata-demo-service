@@ -21,7 +21,7 @@ module.exports = {
     created(row, req);
     const cafe = await rowOf(this, "Cafes", { ID: row.cafe_ID }, req);
     row.country_code ??= cafe?.country_code;
-    row.city ??= cafe?.city;
+    row.city ||= cafe?.city; // the café's, unless one is given
     row.orderDate ??= now().slice(0, 10);
     Object.assign(row, { status_code: "N", total: 0 });
     await check(this, row, req);

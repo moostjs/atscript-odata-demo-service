@@ -246,13 +246,13 @@
           <Annotation Term="Common.Label" String="Process name"/>
           <Annotation Term="Core.Computed"/>
         </Property>
-        <Property Name="roastLevel" Type="Edm.Int32">
+        <Property Name="roastLevel" Type="Edm.Int32" Nullable="false" DefaultValue="3">
           <Annotation Term="Common.Label" String="Roast"/>
         </Property>
         <Property Name="score" Type="Edm.Decimal" Precision="3" Scale="1">
           <Annotation Term="Common.Label" String="Cup score"/>
         </Property>
-        <Property Name="notes" Type="Edm.String" MaxLength="120">
+        <Property Name="notes" Type="Edm.String" MaxLength="120" Nullable="false" DefaultValue="">
           <Annotation Term="Common.Label" String="Tasting notes"/>
           <Annotation Term="UI.MultiLineText"/>
         </Property>
@@ -286,10 +286,10 @@
             </Record>
           </Annotation>
         </Property>
-        <Property Name="stockKg" Type="Edm.Int32">
+        <Property Name="stockKg" Type="Edm.Int32" Nullable="false" DefaultValue="0">
           <Annotation Term="Common.Label" String="Stock (kg)"/>
         </Property>
-        <Property Name="active" Type="Edm.Boolean">
+        <Property Name="active" Type="Edm.Boolean" Nullable="false" DefaultValue="true">
           <Annotation Term="Common.Label" String="On sale"/>
         </Property>
         <Property Name="modifiedAt" Type="Edm.DateTimeOffset" Precision="3">
@@ -347,7 +347,7 @@
           <Annotation Term="Common.Label" String="Country name"/>
           <Annotation Term="Core.Computed"/>
         </Property>
-        <Property Name="city" Type="Edm.String" MaxLength="40">
+        <Property Name="city" Type="Edm.String" MaxLength="40" Nullable="false" DefaultValue="">
           <Annotation Term="Common.Label" String="City"/>
         </Property>
         <Property Name="email" Type="Edm.String" MaxLength="80">
@@ -440,7 +440,7 @@
           <Annotation Term="Common.Label" String="Café name"/>
           <Annotation Term="Core.Computed"/>
         </Property>
-        <Property Name="city" Type="Edm.String" MaxLength="40">
+        <Property Name="city" Type="Edm.String" MaxLength="40" Nullable="false" DefaultValue="">
           <Annotation Term="Common.Label" String="Ship-to city"/>
         </Property>
         <Property Name="orderDate" Type="Edm.Date">
@@ -492,7 +492,7 @@
           <Annotation Term="Common.Label" String="Currency"/>
           <Annotation Term="Core.Computed"/>
         </Property>
-        <Property Name="note" Type="Edm.String" MaxLength="200">
+        <Property Name="note" Type="Edm.String" MaxLength="200" Nullable="false" DefaultValue="">
           <Annotation Term="Common.Label" String="Note"/>
         </Property>
         <!-- What the order's actions are available on (Core.OperationAvailable). -->

@@ -13,8 +13,6 @@ module.exports = {
 
   onBeforeAddEntry(_keys, row, req) {
     created(row, req);
-    row.stockKg ??= 0;
-    row.active ??= true;
     check(this, row);
   },
 

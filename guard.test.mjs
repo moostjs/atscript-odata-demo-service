@@ -422,10 +422,27 @@ test("runs each bound and unbound operation", async () => {
 
 test("takes a Decimal as a number or as a numeric string, and null for a value", async () => {
   const coffee = (await json("GET", "Coffees(1)")).data;
-  const patch = { price: (coffee.price + 1).toFixed(2), notes: null }; // IEEE754Compatible clients send a string
+  const patch = { price: (coffee.price + 1).toFixed(2), score: null }; // IEEE754Compatible clients send a string
   assert.equal((await json("PATCH", "Coffees(1)", patch, { "If-Match": coffee["@odata.etag"] })).status, 200);
-  assert.equal((await json("GET", "Coffees(1)")).data.price, Number(patch.price));
+  const after = (await json("GET", "Coffees(1)")).data;
+  assert.equal(after.price, Number(patch.price));
+  assert.equal(after.score, null); // not cupped yet: a nullable field keeps the null
   assert.equal((await json("POST", "Coffees/Roastery.reprice", { percent: "1" })).status, 200);
+});
+
+test("gives a field that always holds a value its default when a write leaves it out or sends null", async () => {
+  const coffee = { name: "Default Test", origin_code: "ET", process_code: "W", price: 20, costPrice: 10 };
+  const created = await json("POST", "Coffees", coffee);
+  assert.equal(created.status, 201, created.text);
+  const pick = ({ roastLevel, stockKg, active, notes, score }) => ({ roastLevel, stockKg, active, notes, score });
+  assert.deepEqual(pick(created.data), { roastLevel: 3, stockKg: 0, active: true, notes: "", score: null });
+  const nulls = { roastLevel: null, stockKg: null, active: null, notes: null };
+  const etag = { "If-Match": created.data["@odata.etag"] };
+  assert.equal((await json("PATCH", `Coffees(${created.data.ID})`, nulls, etag)).status, 200);
+  assert.deepEqual(pick((await json("GET", `Coffees(${created.data.ID})`)).data), pick(created.data));
+  const cafe = (await json("GET", "Cafes(3)")).data;
+  const order = (await json("POST", "Orders", { cafe_ID: 3, city: "" })).data;
+  assert.deepEqual([order.city, order.note], [cafe.city, ""]); // the café's city, and no note
 });
 
 test("refuses a reprice that takes a price below its cost, and changes no price", async () => {
