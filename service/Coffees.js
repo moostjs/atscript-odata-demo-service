@@ -2,6 +2,7 @@
 // than deleted, and the coffee's operations: retire (bound action), stockValue (bound function), reprice (on the set).
 const { seed, derive, regionCountry, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } =
   require("./lib");
+const { checkInput } = require("./input");
 
 function check(mock, row) {
   derive.coffee(row);
@@ -16,13 +17,15 @@ function check(mock, row) {
 module.exports = {
   getInitialDataSet: () => seed().Coffees,
 
-  onBeforeAddEntry(_keys, row, req) {
+  async onBeforeAddEntry(_keys, row, req) {
     created(row, req);
+    await checkInput(this, "Coffees", row, req);
     check(this, row);
   },
 
-  onBeforeUpdateEntry(_keys, row, req) {
+  async onBeforeUpdateEntry(keys, row, req) {
     checkToken(this, row, req);
+    await checkInput(this, "Coffees", row, req, keys);
     check(this, row);
   },
 

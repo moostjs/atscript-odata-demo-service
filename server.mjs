@@ -71,9 +71,10 @@ const service = mock.getServiceRegistry().getService(ROOT);
 service.getMetadata().metadata.diagnostics.push = () => 0;
 const landing = readFileSync(file("landing.html"), "utf8").replaceAll("{{RESET_MINUTES}}", String(RESET_MINUTES));
 
+/** A refusal of the guard's, as SAP CAP writes an error: the message, the status as its code, and severity 4. */
 function fail(res, status, message, headers = {}) {
   res.writeHead(status, { "content-type": "application/json", ...headers });
-  res.end(JSON.stringify({ error: { code: String(status), message } }));
+  res.end(JSON.stringify({ error: { message, code: String(status), "@Common.numericSeverity": 4 } }));
 }
 
 /** The mock answers some failures in plain text (a filter it cannot parse, a key it does not have, an

@@ -105,9 +105,19 @@ const rowOf = async (mock, name, keys, req) => (await (await table(mock, name)).
 const rowsOf = async (mock, name, req) => (await table(mock, name)).getAllEntries(req, true);
 const itemsOf = async (mock, orderID, req) => (await rowsOf(mock, "OrderItems", req)).filter((item) => item.order_ID === orderID);
 
+/** An OData error as SAP CAP writes it: the message, a code, the field it is about, the errors it holds (`details`),
+ *  and its severity, 4 for an error. */
+const odataError = (code, message, target, details) => ({
+  message,
+  code,
+  ...(target && { target }),
+  ...(details && { details }),
+  "@Common.numericSeverity": 4,
+});
+
 /** A refusal as OData clients read it: the status, a code, the message and the field it is about. */
 function fail(mock, status, code, message, target) {
-  mock.throwError(message, status, { error: { code, message, ...(target && { target }) } });
+  mock.throwError(message, status, { error: odataError(code, message, target) });
 }
 
 /** The row an operation is called on, or a 404 when the set has none with these keys. */
@@ -127,8 +137,9 @@ const info = (req, code, message) => req.addMessage(code, message, 2);
 function checkToken(mock, row, req) {
   const token = req.etagReference;
   if (token && token !== "*" && token !== row["@odata.etag"]) {
-    const message = "Changed by someone else since it was read";
-    mock.throwError(message, 412, { error: { code: "PRECONDITION_FAILED", message, details: [] } });
+    // `details`, empty, as the mock reads them to combine the 412s of a changeset
+    const error = odataError("PRECONDITION_FAILED", "Changed by someone else since it was read", undefined, []);
+    mock.throwError(error.message, 412, { error });
   }
 }
 
@@ -160,6 +171,6 @@ async function writeRow(mock, name, keys, patch, req) {
 }
 
 module.exports = {
-  seed, derive, regionCountry, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, fail, info, checkToken,
-  created, writeRow,
+  seed, derive, regionCountry, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, odataError, fail, info,
+  checkToken, created, writeRow,
 };

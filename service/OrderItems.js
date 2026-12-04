@@ -1,6 +1,7 @@
 // Order items: the coffee's name and price on save, no more than the stock, at most 20 to an order,
 // no changes once the order is confirmed, and the order's total follows its items.
 const { seed, derive, totalOf, rowOf, itemsOf, fail, checkToken, created, writeRow } = require("./lib");
+const { checkInput } = require("./input");
 
 /** An order's items, at most: this also keeps an order expanded with its items small. */
 const MAX_ITEMS = 20;
@@ -37,6 +38,7 @@ module.exports = {
 
   async onBeforeAddEntry(_keys, row, req) {
     created(row, req);
+    await checkInput(this, "OrderItems", row, req);
     await check(this, row, req);
     const items = (await itemsOf(this, row.order_ID, req)).length;
     if (items >= MAX_ITEMS) fail(this, 400, "ORDER_FULL", `Order ${row.order_ID} has ${items} items, the most an order holds`);
@@ -44,6 +46,7 @@ module.exports = {
 
   async onBeforeUpdateEntry(keys, row, req) {
     checkToken(this, row, req);
+    await checkInput(this, "OrderItems", row, req, keys);
     row.order_ID = (await rowOf(this, "OrderItems", keys, req)).order_ID; // an item stays in its order
     await check(this, row, req);
   },

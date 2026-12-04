@@ -8,7 +8,8 @@
 // `check()` takes a request through its canonical form (parseTarget), the allowlists read from the
 // EDMX (routeOf, optionsOf) and the caps (checkValues, checkExpressions, checkSearch), in that order;
 // the first that fails answers. `checkBody()` then checks a JSON body (checkPayload), or parses a
-// $batch strictly (batchRequests) and checks each part as a request of its own.
+// $batch strictly (batchRequests) and checks each part as a request of its own. The values of a row
+// are the service's to check (service/input.js), as a real OData server checks them.
 //
 // Every limit is in the three tables below. server.mjs enforces the body size, the requests in flight,
 // ROWS and RATES.
@@ -34,7 +35,7 @@ export const CAPS = {
   top: 201, // the value helps read 200 rows and one more, to tell whether there are more
   skip: 10_000, // far past the largest set (ROWS): only numbers the apps could send
   parts: 100, // requests in a $batch: each is checked and charged as a request of its own
-  string: 1000, // characters in a string field that has no MaxLength: the mock stores what it is sent
+  string: 1000, // characters in an operation's string parameter that has no MaxLength: the mock passes it on
 };
 
 /**
@@ -83,10 +84,10 @@ const each = (re, text = edmx) => [...text.matchAll(re)];
 const attr = (tag, name) => new RegExp(`\\b${name}="([^"]*)"`).exec(tag)?.[1];
 const NS = attr(edmx.match(/<Schema [^>]*>/)[0], "Namespace");
 
-/** The fields a JSON body may have: each primitive property or parameter, its type and its longest string. */
+/** The fields an operation's JSON body may have: each primitive parameter, its type and its longest string. */
 const fieldsOf = (xml) =>
   new Map(
-    each(/<(?:Property|Parameter)\b[^>]*>/g, xml)
+    each(/<Parameter\b[^>]*>/g, xml)
       .map(([tag]) => tag)
       .filter((tag) => attr(tag, "Type").startsWith("Edm."))
       .map((tag) => [attr(tag, "Name"), { type: attr(tag, "Type"), longest: Number(attr(tag, "MaxLength") ?? CAPS.string) }]),
@@ -94,14 +95,11 @@ const fieldsOf = (xml) =>
 /** A type's navigations: true for one to a collection. */
 const navsOf = (xml) =>
   new Map(each(/<NavigationProperty Name="(\w+)" Type="(Collection\()?/g, xml).map(([, nav, many]) => [nav, !!many]));
-/** Each entity type's key properties, its navigations and the fields a body may set: all but the keys,
- *  which the service gives (Core.Computed) and a row keeps. */
+/** Each entity type's key properties and its navigations. */
 const TYPES = new Map(
   each(/<EntityType Name="(\w+)">([\s\S]*?)<\/EntityType>/g).map(([, name, xml]) => {
     const keys = each(/<PropertyRef Name="(\w+)"/g, xml).map(([, key]) => key);
-    const fields = fieldsOf(xml);
-    for (const key of keys) fields.delete(key);
-    return [`${NS}.${name}`, { keys, navs: navsOf(xml), fields }];
+    return [`${NS}.${name}`, { keys, navs: navsOf(xml) }];
   }),
 );
 
@@ -159,9 +157,9 @@ const LANGUAGE = "sap-language";
 
 /**
  * The paths the two apps call, relative to the service root, with the methods each takes, the query
- * options it takes (all of OPTIONS unless it says; an action takes none), the fields a JSON body
- * may have (a row of its set, `rows`, or an action's parameters, `fields`), and whether it lists rows.
- * A path that reads also takes `sap-language` (LANGUAGE).
+ * options it takes (all of OPTIONS unless it says; an action takes none), what a JSON body holds (a
+ * row of its set, `rows`, or an action's parameters, `fields`), and whether it lists rows. A path
+ * that reads also takes `sap-language` (LANGUAGE).
  */
 const ROUTES = [
   { path: "", methods: "GET HEAD", query: [] }, // the service document; HEAD fetches a CSRF token
@@ -318,7 +316,8 @@ const navigationsIn = (options) => (expressionsIn(options).match(NAV) ?? []).len
 /**
  * Checks one request: its method, its target relative to the service root (`Coffees?$top=3`) and its
  * headers (lower-case names). Throws a Refusal, or returns what the request is: its method and path,
- * the fields its JSON body may have, the set it adds a row to, and how many navigations it names.
+ * the set whose row its JSON body is or the fields it may have, the set it adds a row to, and how
+ * many navigations it names.
  */
 export function check(method, target, headers) {
   // The mock runs the method X-HTTP-Method names on a POST, not the one checked here.
@@ -342,7 +341,8 @@ export function check(method, target, headers) {
   return {
     method,
     path,
-    fields: route.rows ? set.fields : route.fields,
+    rowSet: route.rows ? set : undefined,
+    fields: route.fields,
     addsTo: method === "POST" && route.rows ? name : undefined,
     navs,
   };
@@ -365,8 +365,8 @@ const JSON_TYPES = {
 };
 const DECIMAL = /^-?\d+(?:\.\d+)?$/;
 
-/** Checks a JSON body against the fields its target takes: the mock stores whatever it is sent. */
-function checkJson(text, fields) {
+/** A JSON body that is an object, or a refusal. */
+function jsonObject(text) {
   let body;
   try {
     body = JSON.parse(text);
@@ -374,7 +374,25 @@ function checkJson(text, fields) {
     refuse(400, "The body is not JSON");
   }
   if (typeof body !== "object" || body === null || Array.isArray(body)) refuse(400, "The body must be a JSON object");
-  for (const [name, value] of Object.entries(body)) {
+  return body;
+}
+
+/**
+ * Checks a row's JSON body for what the mock acts on before the service's input check sees the row:
+ * a key in a new row (taken as the row's key, a duplicate or a failure on null), an instance
+ * annotation (`cafe@odata.bind` reads any URL) and a navigation (deep writes are not supported).
+ * The rest is the service's to check, as a real OData server checks it (service/input.js).
+ */
+function checkRow(text, set, method) {
+  for (const name of Object.keys(jsonObject(text))) {
+    if (name.includes("@") || set.navs.has(name)) refuse(400, `${name} is not a field here`);
+    if (method === "POST" && set.keys.includes(name)) refuse(400, `${name} is given by the service`);
+  }
+}
+
+/** Checks an operation's JSON body against the parameters it takes: the mock passes on whatever it is sent. */
+function checkJson(text, fields) {
+  for (const [name, value] of Object.entries(jsonObject(text))) {
     const { type, longest } = fields?.get(name) ?? refuse(400, `${name} is not a field here`);
     if (value === null) continue;
     if (typeof value === "object") refuse(400, `${name} takes a single value`);
@@ -388,7 +406,7 @@ function checkJson(text, fields) {
  * Checks the body of one request or of a $batch part: none on GET and DELETE; on a POST or a PATCH,
  * JSON as its target takes. A POST to an action may also send none, as one without parameters does.
  */
-function checkPayload({ method, fields, addsTo }, text, contentType) {
+function checkPayload({ method, rowSet, fields, addsTo }, text, contentType) {
   if (BODYLESS.has(method)) {
     if (text !== "") refuse(400, `A ${method} has no body`);
   } else if (text === "") {
@@ -397,7 +415,8 @@ function checkPayload({ method, fields, addsTo }, text, contentType) {
   } else {
     // The guard reads JSON only: the mock would read another type its own way.
     if (!/^application\/json(?:;|$)/.test(contentType)) refuse(415, "A body is application/json");
-    checkJson(text, fields);
+    if (rowSet) checkRow(text, rowSet, method);
+    else checkJson(text, fields);
   }
 }
 

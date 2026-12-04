@@ -1,6 +1,7 @@
 // Regression tests for the guard (guard.mjs) and the server around it: `pnpm test`.
 // Starts the service on a free port. Every hostile request must be refused before the mock sees it,
-// each within 200 ms, and the requests the two apps send must still work.
+// each within 200 ms, a write its $metadata does not allow is refused as SAP CAP refuses it
+// (service/input.js), and the requests the apps send must still work.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -170,7 +171,6 @@ const HOSTILE = {
   "a part with another host": parts([["GET", "http://elsewhere/Currencies"]], 400),
   "a part with X-HTTP-Method": parts([[["POST", "Coffees", "{}", { "X-HTTP-Method": "DELETE" }]]], 400),
   "a part that deletes a whole set": parts([[["DELETE", "Coffees"]]], 405),
-  "a part with an unknown field": parts([[["PATCH", "Cafes(1)", JSON.stringify({ junk: "x" })]]], 400),
   "a part with a body of two lines": parts([[["PATCH", "Cafes(1)", '{"city":"x"}\r\n{"name":"y"}']]], 400),
   "a GET part with a body": parts([["GET", "Currencies", "{}"]], 400),
   "a part with a %2524 option": parts([["GET", "Orders?$expand=items(%2524expand=order)"]], 400),
@@ -201,18 +201,13 @@ const HOSTILE = {
   "POST to a code list": post("Countries", '{"code":"XX"}', 405),
   "PATCH of a code list row": write("PATCH", "Countries('CO')", '{"name":"X"}', 405),
   "PUT": write("PUT", "Cafes(1)", "{}", 405),
-  "an unknown field": post("Cafes", '{"name":"x","junk":"y"}', 400),
+  // a row's values are the service's input check's (below); these the mock acts on before it
   "a key in a new row": post("Cafes", '{"ID":1,"name":"x","country_code":"CH"}', 400),
-  "a key in a PATCH": write("PATCH", "Coffees(2)", '{"ID":9999}', 400),
-  "a part that sets a key": parts([[["PATCH", "Cafes(1)", '{"ID":5}']]], 400),
-  "a name over its MaxLength": post("Cafes", JSON.stringify({ name: "x".repeat(61) }), 400),
-  "a 200 KB name": post("Cafes", JSON.stringify({ name: "x".repeat(200_000) }), 400),
-  "an object for a value": post("Cafes", '{"name":{"a":1}}', 400),
-  "a number for a date": post("Orders", '{"cafe_ID":1,"orderDate":5}', 400),
-  "a number for a string": post("Cafes", '{"name":5,"country_code":"CH"}', 400),
-  "a string for an integer": post("OrderItems", '{"order_ID":"1084","coffee_ID":3,"quantityKg":1}', 400),
-  "a word for a decimal": write("PATCH", "Coffees(1)", '{"price":"cheap"}', 400),
-  "a string for a boolean": write("PATCH", "Coffees(1)", '{"active":"yes"}', 400),
+  "a part with a key in a new row": parts([[["POST", "Cafes", '{"ID":null,"name":"x","country_code":"CH"}']]], 400),
+  "a navigation in a row (a deep write)": post("Orders", '{"cafe_ID":1,"items":[{"coffee_ID":3,"quantityKg":1}]}', 400),
+  "an @odata.bind in a row": write("PATCH", "Orders(1079)", '{"cafe@odata.bind":"Cafes(2)"}', 400),
+  "an instance annotation in a row": post("Cafes", '{"name":"x","country_code":"CH","@odata.etag":"W/\\"x\\""}', 400),
+  "an object for an action's string": post("Orders(1079)/Roastery.cancel", '{"reason":{"a":1}}', 400),
   "a string for an action's integer": post("receiveBeans", '{"coffee":"3","kg":10}', 400),
   "an array body": post("Cafes", "[]", 400),
   "broken JSON": post("Cafes", '{"name":', 400),
@@ -504,12 +499,152 @@ test("gives a field that always holds a value its default when a write leaves it
   assert.deepEqual([order.city, order.note], [cafe.city, ""]); // the café's city, and no note
 });
 
-test("keeps an order with the café that placed it (Core.Immutable)", async () => {
-  const order = (await json("POST", "Orders", { cafe_ID: 3 })).data;
-  const patch = { cafe_ID: 4, note: "Ring twice" };
-  assert.equal((await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] })).status, 200);
+// ── The input check: a write against the $metadata, refused as SAP CAP refuses it ────────────────
+
+/** An error as SAP CAP writes it, and so the service. */
+const refusal = (code, message, target, details) => ({
+  message,
+  code,
+  ...(target && { target }),
+  ...(details && { details }),
+  "@Common.numericSeverity": 4,
+});
+const MISSING = "Provide the missing value.";
+const COFFEE = { name: "Input Test", origin_code: "CO", process_code: "W", price: 20, costPrice: 10 };
+const coffeeCount = async () => Number((await send("GET", R + "Coffees/$count")).text);
+/** A new coffee, its path and its If-Match. */
+async function newCoffee() {
+  const { data } = await json("POST", "Coffees", COFFEE);
+  return { coffee: data, path: `Coffees(${data.ID})`, etag: { "If-Match": data["@odata.etag"] } };
+}
+
+test("refuses a required field left out, null or blank (ASSERT_MANDATORY)", async () => {
+  const before = await coffeeCount();
+  const { name, ...noName } = COFFEE;
+  for (const body of [noName, { ...COFFEE, name: null }, { ...COFFEE, name: "" }, { ...COFFEE, name: "  " }]) {
+    const res = await json("POST", "Coffees", body);
+    assert.equal(res.status, 400, res.text);
+    assert.deepEqual(res.data.error, refusal("ASSERT_MANDATORY", MISSING, "name"), JSON.stringify(body));
+  }
+  assert.equal(await coffeeCount(), before); // none was stored
+  const { path, etag } = await newCoffee();
+  for (const patch of [{ name: null }, { price: null }, { origin_code: " " }]) {
+    const res = await json("PATCH", path, patch, etag);
+    assert.equal(res.status, 400, res.text);
+    assert.deepEqual(res.data.error, refusal("ASSERT_MANDATORY", MISSING, Object.keys(patch)[0]));
+  }
+  assert.deepEqual((await json("GET", path)).data.name, COFFEE.name);
+  // what the service fills in counts: an order's ship-to country is its café's
+  assert.equal((await json("POST", "Orders", { cafe_ID: 3 })).status, 201);
+});
+
+test("refuses a value of the wrong type, on its field (ASSERT_DATA_TYPE)", async () => {
+  const number = "a number with at most 7 digits before the point and 2 after";
+  const cases = [
+    ["POST", "Coffees", { ...COFFEE, price: "abc" }, "price", `Value abc is not ${number}`],
+    ["POST", "Coffees", { ...COFFEE, stockKg: "abc" }, "stockKg", "Value abc is not a whole number"],
+    ["POST", "Coffees", { ...COFFEE, name: 5 }, "name", "Value 5 is not a text of at most 60 characters"],
+    ["POST", "Coffees", { ...COFFEE, name: { a: 1 } }, "name", 'Value {"a":1} is not a text of at most 60 characters'],
+    ["POST", "Coffees", { ...COFFEE, active: "yes" }, "active", "Value yes is not true or false"],
+    ["POST", "Orders", { cafe_ID: 1, orderDate: "2026-13-45" }, "orderDate", "Value 2026-13-45 is not a date (YYYY-MM-DD)"],
+    ["POST", "OrderItems", { order_ID: "1084", coffee_ID: 3, quantityKg: 1 }, "order_ID", "Value 1084 is not a whole number"],
+    ["PATCH", "Coffees(1)", { price: "cheap" }, "price", `Value cheap is not ${number}`],
+  ];
+  for (const [method, path, body, target, message] of cases) {
+    const res = await json(method, path, body);
+    assert.equal(res.status, 400, `${method} ${path}: ${res.text}`);
+    assert.deepEqual(res.data.error, refusal("ASSERT_DATA_TYPE", message, target));
+  }
+});
+
+test("refuses text over its MaxLength and a decimal beyond its Precision or Scale (ASSERT_DATA_TYPE)", async () => {
+  const { path, etag } = await newCoffee();
+  const cases = [
+    ["POST", "Coffees", { ...COFFEE, name: "x".repeat(61) }, "name"],
+    ["POST", "Coffees", { ...COFFEE, name: "x".repeat(200_000) }, "name"],
+    ["POST", "Coffees", { ...COFFEE, price: 20.123 }, "price"], // Scale 2
+    ["POST", "Coffees", { ...COFFEE, price: 12345678.5 }, "price"], // Precision 9: 7 digits before the point
+    ["POST", "Coffees", { ...COFFEE, score: 100.5 }, "score"], // Precision 3, Scale 1
+    ["PATCH", path, { notes: "x".repeat(121) }, "notes"],
+  ];
+  for (const [method, where, body, field] of cases) {
+    const res = await json(method, where, body, method === "PATCH" ? etag : {});
+    assert.equal(res.status, 400, `${field}: ${res.text.slice(0, 300)}`);
+    const { code, target: on, message } = res.data.error;
+    assert.deepEqual([code, on], ["ASSERT_DATA_TYPE", field]);
+    assert.ok(message.length <= 200, message); // the value shown is cut short
+  }
+});
+
+test("refuses a property the type does not have, at once and alone, on the entity set", async () => {
+  const unknown = refusal("400", 'Café has no property "junk"', "Roastery.Cafes");
+  const cafe = { name: "Input Test", country_code: "CH", junk: "x" };
+  for (const body of [cafe, { ...cafe, name: null, country_code: 5 }]) {
+    const res = await json("POST", "Cafes", body);
+    assert.equal(res.status, 400, res.text);
+    assert.deepEqual(res.data.error, unknown);
+  }
+  const etag = (await json("GET", "Cafes(1)")).data["@odata.etag"];
+  const changeset = await batch(batchBody([[["PATCH", "Cafes(1)", JSON.stringify({ junk: "x" }), { "If-Match": etag }]]]));
+  assert.deepEqual(partStatuses(changeset.text), [400], changeset.text.slice(0, 400));
+  assert.match(changeset.text, /"message":"Café has no property \\"junk\\"","code":"400","target":"Roastery.Cafes"/);
+});
+
+test("ignores a computed property, as CAP does: the service sets it", async () => {
+  const sent = { originName: "Mars", regionName: 5, currency_code: "USD", modifiedAt: "2000-01-01T00:00:00Z" };
+  const created = await json("POST", "Coffees", { ...COFFEE, ...sent });
+  assert.equal(created.status, 201, created.text);
+  const { originName, regionName, currency_code, modifiedAt } = created.data;
+  assert.deepEqual([originName, regionName, currency_code], ["Colombia", null, "EUR"]);
+  assert.notEqual(modifiedAt, sent.modifiedAt);
+  const order = (await json("POST", "Orders", { cafe_ID: 3, status_code: "S", total: 99 })).data;
+  assert.deepEqual([order.status_code, order.total], ["N", 0]);
+  const patch = { status_code: "S", total: 99, canShip: true, cafeName: "Elsewhere", note: "Computed test" };
+  const res = await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] });
+  assert.equal(res.status, 200, res.text);
+  const after = (await json("GET", `Orders(${order.ID})`)).data;
+  const kept = [after.status_code, after.total, after.canShip, after.cafeName, after.note];
+  assert.deepEqual(kept, ["N", 0, false, order.cafeName, "Computed test"]);
+});
+
+test("keeps the URL's key over one in a PATCH body, and an order's café (Core.Immutable), as CAP does", async () => {
+  const { coffee, path, etag } = await newCoffee();
+  const renamed = await json("PATCH", path, { ID: 9999, notes: "Key test" }, etag);
+  assert.equal(renamed.status, 200, renamed.text);
+  assert.deepEqual([renamed.data.ID, renamed.data.notes], [coffee.ID, "Key test"]);
+  assert.equal((await json("GET", path)).data.notes, "Key test");
+  assert.equal((await json("GET", "Coffees(9999)")).status, 404);
+  let order = (await json("POST", "Orders", { cafe_ID: 3 })).data;
+  for (const patch of [{ cafe_ID: 4, note: "Ring twice" }, { cafe_ID: null }]) {
+    const res = await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] });
+    assert.equal(res.status, 200, res.text);
+    order = res.data;
+  }
   const after = (await json("GET", `Orders(${order.ID})`)).data;
   assert.deepEqual([after.cafe_ID, after.cafeName, after.note], [3, order.cafeName, "Ring twice"]);
+});
+
+test("answers several problems at once as MULTIPLE_ERRORS, each in details on its field", async () => {
+  const number = "a number with at most 7 digits before the point and 2 after";
+  const created = await json("POST", "Coffees", { price: "abc", origin_code: "COL", process_code: "W", costPrice: 10 });
+  assert.equal(created.status, 400, created.text);
+  const details = [
+    refusal("ASSERT_MANDATORY", MISSING, "name"), // a required field not sent comes first
+    refusal("ASSERT_DATA_TYPE", `Value abc is not ${number}`, "price"),
+    refusal("ASSERT_DATA_TYPE", "Value COL is not a text of at most 2 characters", "origin_code"),
+  ];
+  const multiple = (list) => refusal("MULTIPLE_ERRORS", "Multiple errors occurred, see details below.", undefined, list);
+  assert.deepEqual(created.data.error, multiple(details));
+  const { path, etag } = await newCoffee();
+  const updated = await json("PATCH", path, { name: null, price: "abc" }, etag);
+  assert.equal(updated.status, 400, updated.text);
+  assert.deepEqual(updated.data.error, multiple([refusal("ASSERT_MANDATORY", MISSING, "name"), details[1]]));
+  const changeset = await batch(batchBody([[["PATCH", path, JSON.stringify({ name: null, price: "abc" }), etag]]]));
+  assert.deepEqual(partStatuses(changeset.text), [400], changeset.text.slice(0, 400));
+  const part = JSON.parse(changeset.text.match(/^\{.*\}$/m)[0]).error;
+  const each = part.details.map(({ code, target }) => [code, target]);
+  assert.deepEqual(each, [["ASSERT_MANDATORY", "name"], ["ASSERT_DATA_TYPE", "price"]]);
+  assert.equal((await json("GET", path)).data.name, COFFEE.name); // nothing was stored
 });
 
 test("refuses a reprice that takes a price below its cost, and changes no price", async () => {
@@ -530,8 +665,7 @@ test("refuses a coffee whose region is not in its origin, on the region_code fie
   const coffee = { name: "Region Test", origin_code: "KE", region_code: "PA-BOQ", process_code: "W", price: 20, costPrice: 10 };
   const refused = await json("POST", "Coffees", coffee);
   assert.equal(refused.status, 400, refused.text);
-  const error = { code: "REGION_NOT_IN_ORIGIN", message: "Boquete is not a region of Kenya", target: "region_code" };
-  assert.deepEqual(refused.data.error, error);
+  assert.deepEqual(refused.data.error, refusal("REGION_NOT_IN_ORIGIN", "Boquete is not a region of Kenya", "region_code"));
   const created = await json("POST", "Coffees", { ...coffee, region_code: "KE-NYE" });
   assert.equal(created.status, 201, created.text);
   const path = `Coffees(${created.data.ID})`;

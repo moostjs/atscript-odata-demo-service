@@ -84,6 +84,13 @@ An order says which of its actions are available (`Core.OperationAvailable`, fro
 | `OrderItems` | at most 20 items to an order                              | 400 `ORDER_FULL`            |
 | `OrderItems` | items change only while their order is new                | 400 `ORDER_LOCKED`          |
 
+Every write is also checked against the `$metadata` as SAP CAP checks it ([`service/input.js`](service/input.js)),
+with CAP's codes and error shape: a field that always holds a value (`Nullable="false"`, no default) left out, null or
+blank is 400 `ASSERT_MANDATORY`; a value of another type, over its `MaxLength` or beyond its `Precision` and `Scale` is
+400 `ASSERT_DATA_TYPE`; several are one 400 `MULTIPLE_ERRORS` with each in `details`, on its field; a property the type
+does not have is a 400 of its own. Computed fields, a key in a PATCH and an order's café are ignored, as CAP ignores
+them.
+
 The handlers are in [`service/`](service/): one file per set, `EntityContainer.js` for the unbound operations, and
 `lib.js` for the seed and what they share.
 
@@ -96,8 +103,10 @@ the apps send, in one canonical form, and refuses the rest before the mock sees 
 - **One canonical URL:** no `.` or `..`, backslash, empty segment or trailing slash (but the service root's), and no
   `%25` (double encoding) or broken percent-encoding.
 - **Allowlists read from the EDMX**, matched case-sensitively: the paths (sets, a row by its key, a set's own
-  navigations, each operation on its own set), the methods each takes, the query options, and JSON bodies with only
-  the type's fields but its key, each value of the field's type and each string within its `MaxLength`.
+  navigations, each operation on its own set), the methods each takes, the query options, and JSON bodies: an
+  operation's parameters, each of its type and within its `MaxLength`. A row's values are the service's input check's
+  (above); the guard refuses only what the mock acts on before it: a key in a new row, a navigation (a deep write) and
+  an annotation such as `cafe@odata.bind`.
 - **Caps on what a request costs:** the length of the query, how deep parentheses nest, lambdas, path segments,
   `$expand` levels, navigations, `$top` (on every list but a read of rows by their keys), `$search`, the functions an
   expression may call, and a strictly parsed `$batch` whose parts are each checked as a request.
