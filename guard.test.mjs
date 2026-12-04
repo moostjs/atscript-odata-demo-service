@@ -176,7 +176,7 @@ const HOSTILE = {
   "a part with a %2524 option": parts([["GET", "Orders?$expand=items(%2524expand=order)"]], 400),
   "a changeset in a changeset": parts(nestedChangesets, 400),
   "a line that only starts with the boundary": parts(one.replace("--batch_t--", "--batch_tX\r\n--batch_t--"), 400),
-  "text after the closing boundary": parts(`${one}GET Coffees HTTP/1.1\r\n`, 400),
+  "text before the first boundary": parts(`GET Coffees HTTP/1.1\r\n${one}`, 400),
   "navigations over 5 across parts": parts([1, 2, 3].map(() => ["GET", "Orders?$expand=items,cafe"]), 400),
   "a $batch that is JSON": write("POST", "$batch", '{"requests":[]}', 415),
   // 3. Double encoding and $expand depth
@@ -398,6 +398,47 @@ test("answers a $batch of 4 GET parts", async () => {
   const res = await batch(batchBody([...OVERVIEW, "bestsellers(weeks=12,count=5)"].map((path) => ["GET", path])));
   assert.equal(res.status, 200, res.text.slice(0, 300));
   assert.deepEqual(partStatuses(res.text), [200, 200, 200, 200]);
+});
+
+/** A $batch as OpenUI5's OData V4 model writes it (from a Fiori elements list report): headers without
+ *  a space, and the epilogue it always ends with, a line naming the batch's group. */
+const UI5_BATCH = [
+  "--batch_id-1796387160393-151",
+  "Content-Type:application/http",
+  "Content-Transfer-Encoding:binary",
+  "",
+  "GET Coffees?$count=true&$select=ID,name,price&$skip=0&$top=30 HTTP/1.1",
+  "Accept:application/json;odata.metadata=minimal;IEEE754Compatible=true",
+  "Accept-Language:en-US",
+  "X-CSRF-Token:0504-71383",
+  "Content-Type:application/json;charset=UTF-8;IEEE754Compatible=true",
+  "",
+  "",
+  "--batch_id-1796387160393-151--",
+  "Group ID: $auto.Workers",
+].join("\r\n");
+
+test("answers the $batch OpenUI5 sends, with an epilogue after its closing boundary", async () => {
+  const headers = { "content-type": "multipart/mixed; boundary=batch_id-1796387160393-151" };
+  const res = await send("POST", R + "$batch", { headers, body: UI5_BATCH });
+  assert.equal(res.status, 200, res.text.slice(0, 300));
+  assert.deepEqual(partStatuses(res.text), [200]);
+  const data = JSON.parse(res.text.match(/^\{.*\}$/m)[0]);
+  assert.ok(data.value.length > 0 && data["@odata.count"] >= data.value.length, JSON.stringify(data).slice(0, 300));
+});
+
+test("runs nothing in a $batch epilogue, not even a DELETE part after the closing boundary", async () => {
+  const created = await json("POST", "Cafes", { name: "Epilogue Test", country_code: "CH", city: "Bern" });
+  assert.equal(created.status, 201);
+  const { ID, "@odata.etag": etag } = created.data;
+  const remove = batchBody([[["DELETE", `Cafes(${ID})`, "", { "If-Match": etag }]]]);
+  const res = await batch(batchBody([["GET", "Coffees?$top=1"]]) + remove);
+  assert.equal(res.status, 200, res.text.slice(0, 300));
+  assert.deepEqual(partStatuses(res.text), [200]); // the GET, nothing more
+  assert.equal((await json("GET", `Cafes(${ID})`)).status, 200);
+  // the same part, before the closing boundary, deletes the café
+  assert.deepEqual(partStatuses((await batch(remove)).text), [204]);
+  assert.equal((await json("GET", `Cafes(${ID})`)).status, 404);
 });
 
 test("applies a changeset with one PATCH and If-Match", async () => {

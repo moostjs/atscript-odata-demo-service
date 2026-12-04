@@ -450,7 +450,8 @@ export function batchRequests(text, contentType) {
     }
   };
   multipart(outer, false);
-  if (lines.slice(at).some(Boolean)) bad("text after the closing boundary");
+  // Text after the closing boundary is the epilogue, which a receiver ignores (RFC 2046, 5.1.1), as
+  // the mock does: OpenUI5 always sends one, a line naming the batch's group.
   return requests;
 }
 
