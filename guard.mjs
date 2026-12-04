@@ -152,15 +152,20 @@ const setsOf = (type) =>
 const SET = setsOf();
 const KEY = String.raw`\((?:(?<key>\w+)=)?(?:\d+|'[\w-]*')\)`; // Coffees(3), Coffees(ID=3), Countries('CO')
 const OPTIONS = ["$filter", "$select", "$expand", "$orderby", "$top", "$skip", "$count", "$search", "$apply"];
+// A hint, as on an SAP system, which falls back to its default language: the service speaks English
+// only, so a read takes any value and nothing reads it (nor does the mock, which reads sap-client
+// only, refused in parseTarget). CAPS.query bounds its length.
+const LANGUAGE = "sap-language";
 
 /**
  * The paths the two apps call, relative to the service root, with the methods each takes, the query
  * options it takes (all of OPTIONS unless it says; an action takes none), the fields a JSON body
  * may have (a row of its set, `rows`, or an action's parameters, `fields`), and whether it lists rows.
+ * A path that reads also takes `sap-language` (LANGUAGE).
  */
 const ROUTES = [
   { path: "", methods: "GET HEAD", query: [] }, // the service document; HEAD fetches a CSRF token
-  { path: String.raw`\$metadata`, methods: "GET HEAD", query: ["sap-language"] },
+  { path: String.raw`\$metadata`, methods: "GET HEAD", query: [] },
   { path: String.raw`\$batch`, methods: "POST", query: [] },
   { path: SET, methods: "GET POST", rows: true, collection: true }, // a list, a new row
   { path: String.raw`${SET}/\$count`, methods: "GET" },
@@ -181,12 +186,11 @@ const ROUTES = [
       ? { path: name, methods: "POST", query: [], fields }
       : { path: String.raw`${name}\(\w+=\d+(?:,\w+=\d+)*\)`, methods: "GET" },
   ),
-].map((route) => ({
-  ...route,
-  re: new RegExp(`^${route.path}$`),
-  methods: route.methods.split(" "),
-  query: route.query ?? OPTIONS,
-}));
+].map((route) => {
+  const methods = route.methods.split(" ");
+  const query = [...(route.query ?? OPTIONS), ...(methods.includes("GET") ? [LANGUAGE] : [])];
+  return { ...route, re: new RegExp(`^${route.path}$`), methods, query };
+});
 
 const BASE = new URL(`http://service${ROOT}/`);
 
@@ -234,9 +238,6 @@ function optionsOf(url, route) {
   return options;
 }
 
-// A BCP 47 tag, or one of SAP's two-character language keys, which UI5 sends: 6N (en-GB), ZF, 1Q.
-const LANGUAGE = /^(?:[A-Za-z]{2,3}(?:-[A-Za-z\d]{1,8})*|[A-Za-z\d]{2})?$/;
-
 /** Refuses option values the apps never send. */
 function checkValues(options) {
   for (const [name, max] of [["$top", CAPS.top], ["$skip", CAPS.skip]]) {
@@ -246,7 +247,6 @@ function checkValues(options) {
     }
   }
   if (!["true", "false", undefined].includes(options.get("$count"))) refuse(400, "$count is true or false");
-  if (!LANGUAGE.test(options.get("sap-language") ?? "")) refuse(400, "sap-language is a language code");
 }
 
 /** The names an expression may call: the functions the clients send, lambdas, operators before a `(`,

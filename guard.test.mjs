@@ -226,9 +226,7 @@ const HOSTILE = {
   // Query options
   "sap-client": get("Coffees?sap-client=100", 400),
   "sap-client in a value": get(`Coffees?$filter=${q("name eq 'sap-client'")}`, 400),
-  "sap-language off $metadata": get("Coffees?sap-language=EN", 400),
-  "a sap-language that is no language": get(`$metadata?sap-language=${q("<script>")}`, 400),
-  "a sap-language of three digits": get("$metadata?sap-language=123", 400),
+  "sap-language on an action, which reads nothing": post("receiveBeans?sap-language=EN", '{"coffee":3,"kg":10}', 400),
   "logs": get("Coffees?logs=1", 400),
   "$format": get("Coffees?$format=json", 400),
   "$skiptoken": get("Coffees?$skiptoken=1", 400),
@@ -358,10 +356,22 @@ test("serves the landing page, the service document, a CSRF token fetch and $met
   assert.equal((await send("GET", R + "$metadata?sap-language=EN")).status, 200);
 });
 
-test("serves $metadata for SAP's language keys, as OpenUI5 sends them: 6N for en-GB, ZF, 1Q", async () => {
-  for (const key of ["6N", "ZF", "1Q"]) {
-    assert.equal((await send("GET", R + `$metadata?sap-language=${key}`)).status, 200, key);
+test("takes any sap-language on a read, as a hint, and answers in English", async () => {
+  const english = (await send("GET", R + "$metadata")).text;
+  // SAP's language keys, as OpenUI5 sends them (6N for en-GB), a tag, junk, and a value far too long
+  for (const value of ["6N", "ZF", "1Q", "DE", "xx-junk", q("<script>"), "123", "x".repeat(200)]) {
+    const metadata = await send("GET", R + `$metadata?sap-language=${value}`);
+    assert.equal(metadata.status, 200, value);
+    assert.equal(metadata.text, english, value);
+    assert.equal((await send("GET", R + `Coffees?$top=1&sap-language=${value}`)).status, 200, value);
   }
+  assert.equal((await send("GET", R + "?sap-language=DE")).status, 200);
+  assert.equal((await send("HEAD", R + "$metadata?sap-language=DE")).status, 200);
+  assert.equal((await send("GET", R + "Coffees(1)?sap-language=DE")).status, 200);
+  assert.equal((await send("GET", R + "Coffees/$count?sap-language=DE")).status, 200);
+  const { status, text } = await batch(batchBody([["GET", "Coffees?$top=1&sap-language=DE"]]));
+  assert.equal(status, 200);
+  assert.deepEqual(partStatuses(text), [200]);
 });
 
 test("answers every sample link on the landing page", async () => {
