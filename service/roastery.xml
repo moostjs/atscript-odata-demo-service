@@ -402,9 +402,11 @@
           <Annotation Term="Common.Label" String="Country name"/>
           <Annotation Term="Core.Computed"/>
         </Property>
-        <!-- The cafés of the ship-to country only; a pick fills the café's name and city. -->
+        <!-- The cafés of the ship-to country only; a pick fills the café's name and city. Set on create only:
+             an order stays with the café that placed it. -->
         <Property Name="cafe_ID" Type="Edm.Int32" Nullable="false">
           <Annotation Term="Common.Label" String="Café"/>
+          <Annotation Term="Core.Immutable"/>
           <Annotation Term="Common.Text" Path="cafeName">
             <Annotation Term="UI.TextArrangement" EnumMember="UI.TextArrangementType/TextFirst"/>
           </Annotation>

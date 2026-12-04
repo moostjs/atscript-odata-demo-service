@@ -36,7 +36,8 @@ The service root is `/odata/v4/roastery/`. The four writable sets carry a versio
 with a stale `If-Match` is refused with 412. The service fills in the names next to codes, amounts, totals and
 `modifiedAt` on every write. A field that always holds a value has a default (`DefaultValue` in the EDMX), which a
 write that leaves it out or sends null gets: a new coffee is on sale, at roast 3, with no stock and no tasting notes,
-and a new order ships to its café's city.
+and a new order ships to its café's city. An order stays with the café that placed it: `cafe_ID` is set on create only
+(`Core.Immutable`), and an update keeps it, whatever it sends.
 
 | Entity set   | Seed rows | Holds                                                                              | Navigations       |
 | ------------ | --------: | ---------------------------------------------------------------------------------- | ----------------- |

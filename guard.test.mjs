@@ -445,6 +445,14 @@ test("gives a field that always holds a value its default when a write leaves it
   assert.deepEqual([order.city, order.note], [cafe.city, ""]); // the café's city, and no note
 });
 
+test("keeps an order with the café that placed it (Core.Immutable)", async () => {
+  const order = (await json("POST", "Orders", { cafe_ID: 3 })).data;
+  const patch = { cafe_ID: 4, note: "Ring twice" };
+  assert.equal((await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] })).status, 200);
+  const after = (await json("GET", `Orders(${order.ID})`)).data;
+  assert.deepEqual([after.cafe_ID, after.cafeName, after.note], [3, order.cafeName, "Ring twice"]);
+});
+
 test("refuses a reprice that takes a price below its cost, and changes no price", async () => {
   const coffees = async () => (await json("GET", "Coffees?$top=200&$select=ID,price,costPrice,active")).data.value;
   let before;

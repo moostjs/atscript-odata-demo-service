@@ -1,5 +1,6 @@
-// Orders: the café and the dates are checked on save, a shipped, delivered or cancelled order no
-// longer changes, and the order's actions: confirm, ship (the beans leave the stock) and cancel.
+// Orders: the café and the dates are checked on save, an order stays with the café that placed it, a shipped,
+// delivered or cancelled order no longer changes, and the order's actions: confirm, ship (the beans leave the stock)
+// and cancel.
 const { seed, derive, status, now, rowOf, itemsOf, existing, fail, info, checkToken, created, writeRow } = require("./lib");
 
 async function check(mock, row, req) {
@@ -31,7 +32,8 @@ module.exports = {
     checkToken(this, row, req);
     const stored = await rowOf(this, "Orders", keys, req);
     if (!stored.canCancel) fail(this, 400, "ORDER_CLOSED", `${isNow(stored)} and can no longer change`);
-    Object.assign(row, { status_code: stored.status_code, total: stored.total }); // the service's, whatever was sent
+    // the service's, and the café that placed the order (Core.Immutable), whatever was sent
+    Object.assign(row, { status_code: stored.status_code, total: stored.total, cafe_ID: stored.cafe_ID });
     await check(this, row, req);
   },
 
