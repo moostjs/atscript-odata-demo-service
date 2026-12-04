@@ -110,11 +110,10 @@ function seed() {
 
 /** A set's rows in the store, to read and write from a handler. */
 const table = (mock, name) => mock.base.getEntityInterface(name);
-/** The sets with drafts: each row is a saved one (IsActiveEntity true) or a draft. */
+/** The sets with drafts: each row is a saved one (IsActiveEntity true) or a draft. Keys without IsActiveEntity name
+ *  the saved row (draftStore's fetchEntries). */
 const DRAFTED = new Set(["Orders", "OrderItems"]);
-/** Keys of a drafted set name its saved row unless they say otherwise. */
-const keysOf = (name, keys) => (DRAFTED.has(name) && !("IsActiveEntity" in keys) ? { ...keys, IsActiveEntity: true } : keys);
-const rowOf = async (mock, name, keys, req) => (await (await table(mock, name)).fetchEntries(keysOf(name, keys), req))[0];
+const rowOf = async (mock, name, keys, req) => (await (await table(mock, name)).fetchEntries(keys, req))[0];
 /** A set's saved rows, as stored. */
 const rowsOf = async (mock, name, req) => {
   const set = await table(mock, name);
@@ -259,10 +258,10 @@ const draftStore = (normalize = () => {}) => ({
     if (row.IsActiveEntity) row["@odata.etag"] = newToken(); // a new order's first Save
     return this.base.addEntry(row, req);
   },
-  /** The mock clears a saved row's DraftAdministrativeData as it discards its draft, without a write: this catches
-   *  up as the row is read. */
+  /** Keys without IsActiveEntity name the saved row, as SAP CAP reads `Orders(1091)`. And the mock clears a saved
+   *  row's DraftAdministrativeData as it discards its draft, without a write: this catches up as the row is read. */
   async fetchEntries(keys, req) {
-    const rows = await this.base.fetchEntries(keys, req);
+    const rows = await this.base.fetchEntries("IsActiveEntity" in keys ? keys : { ...keys, IsActiveEntity: true }, req);
     rows.forEach(withoutDraft);
     return rows;
   },

@@ -257,8 +257,9 @@ const HOSTILE = {
   "a list by more than its keys, without $top": get(`Orders?$filter=${q("(ID eq 1076 or status_code eq 'C')")}`, 400),
   "a part that reads a list without $top": parts([["GET", "OrderItems"]], 400),
   // Drafts: a row of Orders or OrderItems is named by both its keys, and changes in a draft only
-  "an order by its ID alone": get("Orders(1079)", 404),
-  "an order by its ID alone, named": get("Orders(ID=1079)", 404),
+  "a PATCH of an order by its ID alone": write("PATCH", "Orders(ID=1079)", '{"note":"x"}', 400),
+  "a DELETE of an item by its ID alone": ["DELETE", R + "OrderItems(224)", {}, 400],
+  "an action on an order by its ID alone": post("Orders(1079)/Roastery.confirm", "", 400),
   "IsActiveEntity on a set without drafts": get("Coffees(ID=3,IsActiveEntity=true)", 404),
   "a PATCH of a saved order": write("PATCH", "Orders(ID=1079,IsActiveEntity=true)", '{"note":"x"}', 405),
   "a DELETE of a saved item": ["DELETE", R + "OrderItems(ID=224,IsActiveEntity=true)", {}, 405],
@@ -361,6 +362,12 @@ test("reads the rows of a multi-row action by key without $top, up to 201 keys",
   assert.equal((await send("GET", R + `Orders?$filter=${keys(202)}&$select=ID`)).status, 400);
   assert.equal((await send("GET", R + "Orders(ID=1091,IsActiveEntity=true)/items?$top=20")).status, 200); // a list
   assert.equal((await send("GET", R + "OrderItems(ID=1,IsActiveEntity=true)/order")).status, 200); // one row
+  // a row of a set with drafts by its key alone is its saved row, as SAP CAP reads it
+  for (const path of ["Orders(1091)", "Orders(ID=1091)", "Orders(ID=1091)/items?$top=5", "OrderItems(ID=255)/order", "OrderItems(255)"]) {
+    const res = await json("GET", path);
+    assert.equal(res.status, 200, `${path}: ${res.text.slice(0, 200)}`);
+    assert.ok([res.data, ...(res.data.value ?? [])].every((row) => row.IsActiveEntity !== false), path);
+  }
   // the saved rows or the drafts named with the keys, as a client of drafts reads a multi-row action's rows
   for (const filter of ["(ID eq 1076 or ID eq 1078) and IsActiveEntity eq true", "IsActiveEntity eq true and ID eq 1076"]) {
     const { status, data } = await json("GET", `Orders?$filter=${q(filter)}&$select=ID`);
@@ -906,6 +913,7 @@ test("makes a new order as a draft, with its café's country and city, and saves
   assert.deepEqual([order.country_code, order.city, order.cafeName], [cafe.country_code, cafe.city, cafe.name]);
   assert.equal((await json("POST", `${draftOf(order.ID)}/items`, { coffee_ID: 3, quantityKg: 2 })).status, 201);
   assert.equal((await json("GET", savedOf(order.ID))).status, 404); // not saved yet
+  assert.equal((await json("GET", `Orders(${order.ID})`)).status, 404); // its ID alone names a saved order
   const saved = await json("POST", `${draftOf(order.ID)}/Roastery.draftActivate`, {}, ANY);
   assert.equal(saved.status, 201, saved.text);
   assert.equal(saved.headers.location, `../Orders(ID=${order.ID},IsActiveEntity=true)`);

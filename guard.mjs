@@ -236,9 +236,10 @@ function parseTarget(target) {
 }
 
 /** Whether a key names a row of `set`: only its key does (`Cafes(country_code='FR')` would act on the
- *  first café in France), and on a set with drafts both its keys, `ID=1079,IsActiveEntity=true`. */
-const keyFits = (set, key, draftKey) =>
-  draftKey ? Boolean(set?.draft) && set.keys.includes(draftKey) : !set?.draft && (!key || set.keys.includes(key));
+ *  first café in France), and on a set with drafts both its keys, `ID=1079,IsActiveEntity=true`, or
+ *  its key alone unless `strict`, which SAP CAP reads as the saved row. */
+const keyFits = (set, key, draftKey, strict = false) =>
+  draftKey ? Boolean(set?.draft) && set.keys.includes(draftKey) : !(strict && set?.draft) && (!key || set.keys.includes(key));
 
 /** The route a path takes, the set it names, whether it lists rows, its navigation, and on a set with
  *  drafts whether it names a saved row (`saved`) or a draft; a 404 for any other path. */
@@ -252,16 +253,19 @@ function routeOf(path) {
     // Only the set's own navigations follow from a row (`Coffees(1)/order` would read every coffee), and
     // a row after one by its key only through a navigation to a list of rows.
     if (nav && !set.navs.has(nav)) return refuse(404, "Not found");
-    if (route.navRow && !(set.navs.get(nav) && keyFits(SETS.get(set.bindings.get(nav)), navKey, navDraftKey))) {
+    if (route.navRow && !(set.navs.get(nav) && keyFits(SETS.get(set.bindings.get(nav)), navKey, navDraftKey, true))) {
       return refuse(404, "Not found");
     }
-    const saved = active === undefined ? undefined : active === "true";
+    // a row of a set with drafts named by its key alone is its saved row, to read only
+    const partial = Boolean(route.keyed && set.draft && !draftKey);
+    const saved = partial ? true : active === undefined ? undefined : active === "true";
     // Edit and the actions run on a saved row, Save and Prepare on a draft, as SAP CAP's draft steps do.
     if (route.op && set.draft && route.op.onDraft === saved) {
       const which = `${set.draft === "root" ? "root " : ""}${route.op.onDraft ? "draft" : "active"} entity`;
       return refuse(400, `Action "${route.op.name}" can only be called on the ${which}`);
     }
-    return { route, name, set, nav, saved, collection: Boolean(route.collection || (nav && !route.navRow && set.navs.get(nav))) };
+    const collection = Boolean(route.collection || (nav && !route.navRow && set.navs.get(nav)));
+    return { route, name, set, nav, saved, partial, collection };
   }
   return refuse(404, "Not found");
 }
@@ -369,8 +373,9 @@ export function check(method, target, headers) {
   // The mock runs the method X-HTTP-Method names on a POST, not the one checked here.
   if ("x-http-method" in headers || "x-http-method-override" in headers) refuse(400, "X-HTTP-Method is not supported");
   const { url, path } = parseTarget(target);
-  const { route, name, set, nav, saved, collection } = routeOf(path);
+  const { route, name, set, nav, saved, partial, collection } = routeOf(path);
   if (!route.methods.includes(method)) refuse(405, `${method} is not allowed here`);
+  if (partial && (method !== "GET" || route.op)) refuse(400, `${name} names a row to change by both keys, ID and IsActiveEntity`);
   // A set's Capabilities hold for its saved rows: an order is not deleted, but its draft is discarded.
   if (route.rows && set.refuses.includes(method) && saved !== false) refuse(405, `The service does not allow ${method} on ${name}`);
   const { rowSet, addsTo } = draftRules(method, route, name, set, nav, saved);

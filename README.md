@@ -106,7 +106,8 @@ does not have is a 400 of its own. Computed fields, a draft's own fields (`IsAct
 `@odata.draft.enabled` on Orders with its items as a composition: `IsActiveEntity` in the key, `HasActiveEntity`,
 `HasDraftEntity`, `DraftAdministrativeData`, `SiblingEntity` and `DraftMessages`, and `Common.DraftRoot` and
 `Common.DraftNode` with the actions `draftEdit`, `draftPrepare` and `draftActivate`. A row is named by both keys: the
-saved order is `Orders(ID=1091,IsActiveEntity=true)`, its draft `Orders(ID=1091,IsActiveEntity=false)`.
+saved order is `Orders(ID=1091,IsActiveEntity=true)`, its draft `Orders(ID=1091,IsActiveEntity=false)`. A read may name
+it by its ID alone, `Orders(1091)`, which is the saved order, as SAP CAP reads it.
 
 A saved order and its items change through a draft, in these steps:
 
@@ -156,9 +157,9 @@ the apps send, in one canonical form, and refuses the rest before the mock sees 
   and JSON bodies: an operation's parameters, each of its type and within its `MaxLength`. A row's values are the
   service's input check's (above); the guard refuses only what the mock acts on before it: a key in a new row, a
   navigation (a deep write) and an annotation such as `cafe@odata.bind`.
-- **Drafts:** a row of `Orders` or `OrderItems` by both its keys, the draft steps and the order's actions each on
-  its kind of row (a saved order, a draft), writes to drafts only, a new item only in its order's draft, and `$select`
-  and `$expand` on these actions, which answer the order.
+- **Drafts:** a row of `Orders` or `OrderItems` by both its keys (or, to read it, by its ID alone), the draft steps
+  and the order's actions each on its kind of row (a saved order, a draft), writes to drafts only, a new item only in
+  its order's draft, and `$select` and `$expand` on these actions, which answer the order.
 - **Caps on what a request costs:** the length of the query, how deep parentheses nest, lambdas, path segments,
   `$expand` levels, navigations, `$top` (on every list but a read of rows by their keys), `$search`, the functions an
   expression may call, and a strictly parsed `$batch` whose parts are each checked as a request.
