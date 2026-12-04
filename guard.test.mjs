@@ -227,6 +227,8 @@ const HOSTILE = {
   "sap-client": get("Coffees?sap-client=100", 400),
   "sap-client in a value": get(`Coffees?$filter=${q("name eq 'sap-client'")}`, 400),
   "sap-language off $metadata": get("Coffees?sap-language=EN", 400),
+  "a sap-language that is no language": get(`$metadata?sap-language=${q("<script>")}`, 400),
+  "a sap-language of three digits": get("$metadata?sap-language=123", 400),
   "logs": get("Coffees?logs=1", 400),
   "$format": get("Coffees?$format=json", 400),
   "$skiptoken": get("Coffees?$skiptoken=1", 400),
@@ -354,6 +356,12 @@ test("serves the landing page, the service document, a CSRF token fetch and $met
   assert.equal((await send("HEAD", R, { headers: { "x-csrf-token": "fetch" } })).status, 200);
   assert.match((await send("GET", R + "$metadata")).text, /<edmx:Edmx/);
   assert.equal((await send("GET", R + "$metadata?sap-language=EN")).status, 200);
+});
+
+test("serves $metadata for SAP's language keys, as OpenUI5 sends them: 6N for en-GB, ZF, 1Q", async () => {
+  for (const key of ["6N", "ZF", "1Q"]) {
+    assert.equal((await send("GET", R + `$metadata?sap-language=${key}`)).status, 200, key);
+  }
 });
 
 test("answers every sample link on the landing page", async () => {

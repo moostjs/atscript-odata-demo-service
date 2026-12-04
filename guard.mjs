@@ -234,7 +234,8 @@ function optionsOf(url, route) {
   return options;
 }
 
-const LANGUAGE = /^(?:[A-Za-z]{2,3}(?:-[A-Za-z\d]{1,8})*)?$/;
+// A BCP 47 tag, or one of SAP's two-character language keys, which UI5 sends: 6N (en-GB), ZF, 1Q.
+const LANGUAGE = /^(?:[A-Za-z]{2,3}(?:-[A-Za-z\d]{1,8})*|[A-Za-z\d]{2})?$/;
 
 /** Refuses option values the apps never send. */
 function checkValues(options) {
