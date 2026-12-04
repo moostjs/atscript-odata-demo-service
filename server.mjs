@@ -71,10 +71,11 @@ const service = mock.getServiceRegistry().getService(ROOT);
 service.getMetadata().metadata.diagnostics.push = () => 0;
 const landing = readFileSync(file("landing.html"), "utf8").replaceAll("{{RESET_MINUTES}}", String(RESET_MINUTES));
 
-/** A refusal of the guard's, as SAP CAP writes an error: the message, the status as its code, and severity 4. */
-function fail(res, status, message, headers = {}) {
+/** A refusal of the guard's, as SAP CAP writes an error: the message, its code (the status, unless SAP CAP names
+ *  it), and severity 4. */
+function fail(res, status, message, headers = {}, code = String(status)) {
   res.writeHead(status, { "content-type": "application/json", ...headers });
-  res.end(JSON.stringify({ error: { message, code: String(status), "@Common.numericSeverity": 4 } }));
+  res.end(JSON.stringify({ error: { message, code, "@Common.numericSeverity": 4 } }));
 }
 
 /** The mock answers some failures in plain text (a filter it cannot parse, a key it does not have, an
@@ -239,7 +240,7 @@ const server = createServer(async (req, res) => {
     });
   } catch (err) {
     if (res.headersSent) return res.end();
-    if (err instanceof Refusal) return fail(res, err.status, err.message, err.headers);
+    if (err instanceof Refusal) return fail(res, err.status, err.message, err.headers, err.code);
     console.error("request failed:", err?.message ?? err);
     fail(res, 500, "Internal error");
   }

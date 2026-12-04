@@ -59,10 +59,13 @@
           </Annotation>
         </EntitySet>
 
-        <!-- Orders are cancelled, never deleted. -->
+        <!-- An order changes in a draft (Common.DraftRoot, below): Edit (draftEdit) copies it and its items into a
+             draft, PATCH changes the draft, Save (draftActivate) checks it and copies it back, and DELETE on the draft
+             discards it. A POST to the set makes a new order's draft. Orders are cancelled, never deleted. -->
         <EntitySet Name="Orders" EntityType="Roastery.Order">
           <NavigationPropertyBinding Path="items" Target="OrderItems"/>
           <NavigationPropertyBinding Path="cafe" Target="Cafes"/>
+          <NavigationPropertyBinding Path="SiblingEntity" Target="Orders"/>
           <Annotation Term="Core.OptimisticConcurrency">
             <Collection><PropertyPath>modifiedAt</PropertyPath></Collection>
           </Annotation>
@@ -81,9 +84,11 @@
           </Annotation>
         </EntitySet>
 
+        <!-- An order's items are drafted with it (Common.DraftNode, below): they change in the order's draft only. -->
         <EntitySet Name="OrderItems" EntityType="Roastery.OrderItem">
           <NavigationPropertyBinding Path="order" Target="Orders"/>
           <NavigationPropertyBinding Path="coffee" Target="Coffees"/>
+          <NavigationPropertyBinding Path="SiblingEntity" Target="OrderItems"/>
           <Annotation Term="Core.OptimisticConcurrency">
             <Collection><PropertyPath>modifiedAt</PropertyPath></Collection>
           </Annotation>
@@ -364,7 +369,14 @@
 
       <EntityType Name="Order">
         <Annotation Term="Common.Label" String="Order"/>
-        <Key><PropertyRef Name="ID"/></Key>
+        <Annotation Term="Common.Messages" Path="DraftMessages"/>
+        <Annotation Term="Common.SideEffects" Qualifier="alwaysFetchMessages">
+          <Record Type="Common.SideEffectsType">
+            <PropertyValue Property="SourceEntities"><Collection><NavigationPropertyPath></NavigationPropertyPath></Collection></PropertyValue>
+            <PropertyValue Property="TargetProperties"><Collection><String>DraftMessages</String></Collection></PropertyValue>
+          </Record>
+        </Annotation>
+        <Key><PropertyRef Name="ID"/><PropertyRef Name="IsActiveEntity"/></Key>
         <Property Name="ID" Type="Edm.Int32" Nullable="false">
           <Annotation Term="Common.Label" String="Order"/>
           <Annotation Term="Core.Computed"/>
@@ -519,18 +531,43 @@
         </Property>
         <NavigationProperty Name="items" Type="Collection(Roastery.OrderItem)" Partner="order">
           <Annotation Term="Common.Label" String="Items"/>
+          <OnDelete Action="Cascade"/>
         </NavigationProperty>
         <NavigationProperty Name="cafe" Type="Roastery.Cafe">
           <Annotation Term="Common.Label" String="Café"/>
           <ReferentialConstraint Property="cafe_ID" ReferencedProperty="ID"/>
         </NavigationProperty>
+        <!-- The draft's own fields, as SAP CAP adds them: a row is the saved one (IsActiveEntity) or its draft. -->
+        <Property Name="IsActiveEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="true">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <Property Name="HasActiveEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="false">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <Property Name="HasDraftEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="false">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <NavigationProperty Name="DraftAdministrativeData" Type="Roastery.DraftAdministrativeData" ContainsTarget="true">
+          <Annotation Term="UI.Hidden"/>
+        </NavigationProperty>
+        <NavigationProperty Name="SiblingEntity" Type="Roastery.Order"/>
+        <Property Name="DraftMessages" Type="Collection(Roastery.DRAFT_DraftAdministrativeData_DraftMessage)" Nullable="true">
+          <Annotation Term="Core.Computed"/>
+        </Property>
       </EntityType>
 
       <!-- ── OrderItem ───────────────────────────────────────────────────────────────────────── -->
 
       <EntityType Name="OrderItem">
         <Annotation Term="Common.Label" String="Order item"/>
-        <Key><PropertyRef Name="ID"/></Key>
+        <Annotation Term="Common.Messages" Path="DraftMessages"/>
+        <Annotation Term="Common.SideEffects" Qualifier="alwaysFetchMessages">
+          <Record Type="Common.SideEffectsType">
+            <PropertyValue Property="SourceEntities"><Collection><NavigationPropertyPath></NavigationPropertyPath></Collection></PropertyValue>
+            <PropertyValue Property="TargetProperties"><Collection><String>DraftMessages</String></Collection></PropertyValue>
+          </Record>
+        </Annotation>
+        <Key><PropertyRef Name="ID"/><PropertyRef Name="IsActiveEntity"/></Key>
         <Property Name="ID" Type="Edm.Int32" Nullable="false">
           <Annotation Term="Common.Label" String="Item"/>
           <Annotation Term="Core.Computed"/>
@@ -611,7 +648,72 @@
           <Annotation Term="Common.Label" String="Coffee"/>
           <ReferentialConstraint Property="coffee_ID" ReferencedProperty="ID"/>
         </NavigationProperty>
+        <!-- The draft's own fields, as SAP CAP adds them: a row is the saved one (IsActiveEntity) or its draft. -->
+        <Property Name="IsActiveEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="true">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <Property Name="HasActiveEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="false">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <Property Name="HasDraftEntity" Type="Edm.Boolean" Nullable="false" DefaultValue="false">
+          <Annotation Term="UI.Hidden"/>
+        </Property>
+        <NavigationProperty Name="DraftAdministrativeData" Type="Roastery.DraftAdministrativeData" ContainsTarget="true">
+          <Annotation Term="UI.Hidden"/>
+        </NavigationProperty>
+        <NavigationProperty Name="SiblingEntity" Type="Roastery.OrderItem"/>
+        <Property Name="DraftMessages" Type="Collection(Roastery.DRAFT_DraftAdministrativeData_DraftMessage)" Nullable="true">
+          <Annotation Term="Core.Computed"/>
+        </Property>
       </EntityType>
+
+      <!-- ── Drafts ──────────────────────────────────────────────────────────────────────────── -->
+
+      <!-- Who has a draft and since when, as SAP CAP serves it. The service has no users: every draft is
+           anonymous's, and DraftIsCreatedByMe is true for everyone. -->
+      <EntityType Name="DraftAdministrativeData">
+        <Annotation Term="Common.Label" String="Draft Administrative Data"/>
+        <Key><PropertyRef Name="DraftUUID"/></Key>
+        <Property Name="DraftUUID" Type="Edm.Guid" Nullable="false">
+          <Annotation Term="UI.Hidden"/>
+          <Annotation Term="Common.Label" String="Draft (Technical ID)"/>
+          <Annotation Term="Core.ComputedDefaultValue"/>
+        </Property>
+        <Property Name="CreationDateTime" Type="Edm.DateTimeOffset" Precision="7">
+          <Annotation Term="Common.Label" String="Draft Created On"/>
+        </Property>
+        <Property Name="CreatedByUser" Type="Edm.String" MaxLength="256">
+          <Annotation Term="Common.Label" String="Draft Created By"/>
+        </Property>
+        <Property Name="DraftIsCreatedByMe" Type="Edm.Boolean">
+          <Annotation Term="UI.Hidden"/>
+          <Annotation Term="Common.Label" String="Draft Created By Me"/>
+        </Property>
+        <Property Name="LastChangeDateTime" Type="Edm.DateTimeOffset" Precision="7">
+          <Annotation Term="Common.Label" String="Draft Last Changed On"/>
+        </Property>
+        <Property Name="LastChangedByUser" Type="Edm.String" MaxLength="256">
+          <Annotation Term="Common.Label" String="Draft Last Changed By"/>
+        </Property>
+        <Property Name="InProcessByUser" Type="Edm.String" MaxLength="256">
+          <Annotation Term="Common.Label" String="Draft In Process By"/>
+        </Property>
+        <Property Name="DraftIsProcessedByMe" Type="Edm.Boolean">
+          <Annotation Term="UI.Hidden"/>
+          <Annotation Term="Common.Label" String="Draft In Process By Me"/>
+        </Property>
+      </EntityType>
+
+      <!-- What a failed Save found, kept in the draft until it changes (DraftMessages, Common.Messages). -->
+      <ComplexType Name="DRAFT_DraftAdministrativeData_DraftMessage">
+        <Property Name="code" Type="Edm.String"/>
+        <Property Name="message" Type="Edm.String"/>
+        <Property Name="target" Type="Edm.String"/>
+        <Property Name="additionalTargets" Type="Collection(Edm.String)" Nullable="true"/>
+        <Property Name="transition" Type="Edm.Boolean"/>
+        <Property Name="numericSeverity" Type="Edm.Byte"/>
+        <Property Name="longtextUrl" Type="Edm.String"/>
+      </ComplexType>
 
       <!-- ── Code lists ──────────────────────────────────────────────────────────────────────── -->
 
@@ -750,6 +852,57 @@
         <Annotation Term="Common.Label" String="Cancel order"/>
         <Annotation Term="Core.OperationAvailable" Path="_it/canCancel"/>
       </Action>
+
+      <!-- The draft's steps (Common.DraftRoot, Common.DraftNode), as SAP CAP declares them, bound as `in`. -->
+      <Action Name="draftPrepare" IsBound="true" EntitySetPath="in">
+        <Parameter Name="in" Type="Roastery.Order"/>
+        <Parameter Name="SideEffectsQualifier" Type="Edm.String"/>
+        <ReturnType Type="Roastery.Order"/>
+      </Action>
+      <Action Name="draftPrepare" IsBound="true" EntitySetPath="in">
+        <Parameter Name="in" Type="Roastery.OrderItem"/>
+        <Parameter Name="SideEffectsQualifier" Type="Edm.String"/>
+        <ReturnType Type="Roastery.OrderItem"/>
+      </Action>
+      <Action Name="draftActivate" IsBound="true" EntitySetPath="in">
+        <Parameter Name="in" Type="Roastery.Order"/>
+        <ReturnType Type="Roastery.Order"/>
+      </Action>
+      <Action Name="draftEdit" IsBound="true" EntitySetPath="in">
+        <Parameter Name="in" Type="Roastery.Order"/>
+        <Parameter Name="PreserveChanges" Type="Edm.Boolean"/>
+        <ReturnType Type="Roastery.Order"/>
+      </Action>
+
+      <!-- The sets with drafts, annotated as SAP CAP annotates them for @odata.draft.enabled. -->
+      <Annotations Target="Roastery.EntityContainer/Orders">
+        <Annotation Term="Common.DraftRoot">
+          <Record Type="Common.DraftRootType">
+            <PropertyValue Property="ActivationAction" String="Roastery.draftActivate"/>
+            <PropertyValue Property="EditAction" String="Roastery.draftEdit"/>
+            <PropertyValue Property="PreparationAction" String="Roastery.draftPrepare"/>
+          </Record>
+        </Annotation>
+        <Annotation Term="Common.SideEffects" Qualifier="alwaysFetchMessages">
+          <Record Type="Common.SideEffectsType">
+            <PropertyValue Property="SourceEntities"><Collection><NavigationPropertyPath></NavigationPropertyPath></Collection></PropertyValue>
+            <PropertyValue Property="TargetProperties"><Collection><String>DraftMessages</String></Collection></PropertyValue>
+          </Record>
+        </Annotation>
+      </Annotations>
+      <Annotations Target="Roastery.EntityContainer/OrderItems">
+        <Annotation Term="Common.DraftNode">
+          <Record Type="Common.DraftNodeType">
+            <PropertyValue Property="PreparationAction" String="Roastery.draftPrepare"/>
+          </Record>
+        </Annotation>
+        <Annotation Term="Common.SideEffects" Qualifier="alwaysFetchMessages">
+          <Record Type="Common.SideEffectsType">
+            <PropertyValue Property="SourceEntities"><Collection><NavigationPropertyPath></NavigationPropertyPath></Collection></PropertyValue>
+            <PropertyValue Property="TargetProperties"><Collection><String>DraftMessages</String></Collection></PropertyValue>
+          </Record>
+        </Annotation>
+      </Annotations>
 
       <!-- Unbound action (an action import): beans arrive at the warehouse. -->
       <Action Name="receiveBeans" IsBound="false">

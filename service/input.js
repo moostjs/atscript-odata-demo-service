@@ -3,14 +3,18 @@
 //
 // - a property the type does not have is refused at once, alone: 400, code "400", the entity set as its target;
 // - what the service sets is ignored, as CAP drops it: on an update, a key (the URL's stands), a computed property
-//   (Core.Computed) and one set on create only (Core.Immutable) keep their stored values; on a create, the service
-//   fills in the computed ones itself (derive, in lib.js);
+//   (Core.Computed), a draft's own field (IsActiveEntity, HasActiveEntity, HasDraftEntity) and one set on create only
+//   (Core.Immutable) keep their stored values; on a create, the service fills in the computed ones itself (derive, in
+//   lib.js);
 // - a property that always holds a value (Nullable="false") and has no DefaultValue needs one: on a create, once the
 //   service has filled in what it fills in (an order's country, from its café), and on an update, when it is sent.
 //   null and blank text are missing: ASSERT_MANDATORY;
 // - each value sent is of its property's type, within its MaxLength, Precision and Scale: ASSERT_DATA_TYPE.
 //
 // The last two are collected: one is the error, several are MULTIPLE_ERRORS with each in `details`, on its field.
+//
+// A draft takes what it is sent with the type checks only, as SAP CAP's draft does: a value may be missing until Save
+// (missingIn), and a new order's draft may still change its café (Core.Immutable holds once it is saved).
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { odataError, rowOf } = require("./lib");
@@ -61,15 +65,19 @@ const TYPES = {
   }),
 };
 
+/** A draft's own fields, which the service keeps (DraftMessages is Core.Computed). */
+const DRAFT_FIELDS = ["IsActiveEntity", "HasActiveEntity", "HasDraftEntity"];
+
 /** A property of an entity type: who sets it, whether it needs a value, and what it takes. */
 function propertyOf(tag, annotations, keys) {
   const name = attr(tag, "Name");
   const number = (facet) => attr(tag, facet) && Number(attr(tag, facet));
   const facets = { MaxLength: number("MaxLength"), Precision: number("Precision"), Scale: number("Scale") };
-  const computed = keys.includes(name) || marked(annotations, "Core.Computed");
+  const computed = keys.includes(name) || DRAFT_FIELDS.includes(name) || marked(annotations, "Core.Computed");
   const by = computed ? "service" : marked(annotations, "Core.Immutable") ? "create" : "client";
   const required = by !== "service" && attr(tag, "Nullable") === "false" && attr(tag, "DefaultValue") === undefined;
-  return [name, { by, required, ...TYPES[attr(tag, "Type")](facets) }];
+  const type = TYPES[attr(tag, "Type")] ?? (() => ({ what: "a value", valid: () => false })); // DraftMessages
+  return [name, { by, required, ...type(facets) }];
 }
 
 /** Each entity set: its name as CAP names it (the target of an unknown property), its type's label, its properties. */
@@ -91,33 +99,38 @@ const shown = (value) => {
   return text.length > 40 ? `${text.slice(0, 40)}…` : text;
 };
 const missing = (value) => value == null || (typeof value === "string" && value.trim() === "");
+const mandatory = (target) => odataError("ASSERT_MANDATORY", "Provide the missing value.", target);
 const refuse = (mock, error) => mock.throwError(error.message, 400, { error });
 
 /**
  * Checks a write to the set `name` against the $metadata: `row` as the service is about to store it, after its own
  * fill-ins, and `req.requestContent.body` as it was sent. `keys` are the URL's keys of an update (a replace takes the
- * same path in the mock), none on a create. Throws the refusal; puts back what the service sets.
+ * same path in the mock), none on a create. A write to a draft (`row.IsActiveEntity` false) has its types checked
+ * only. Throws the refusal; puts back what the service sets.
  */
 async function checkInput(mock, name, row, req, keys) {
   const { name: entity, label, properties } = SETS.get(name);
-  const sent = req.requestContent.body ?? {};
+  // A new draft's body gets its DraftAdministrativeData from the mock, which the guard refuses in a body sent.
+  const { DraftAdministrativeData, ...sent } = req.requestContent.body ?? {};
   const unknown = Object.keys(sent).find((property) => !properties.has(property));
   if (unknown) refuse(mock, odataError("400", `${label} has no property "${unknown}"`, entity));
 
   const stored = keys && (await rowOf(mock, name, keys, req));
-  const mandatory = (property) => odataError("ASSERT_MANDATORY", "Provide the missing value.", property);
+  const draft = row.IsActiveEntity === false;
+  // a saved row's draft keeps what is set on create; a new row's draft is still being created
+  const created = keys && (!draft || row.HasActiveEntity);
   const errors = [];
   // On a create, first the required properties neither sent nor filled in by the service, as CAP lists them.
-  if (!keys) {
+  if (!keys && !draft) {
     for (const [property, { required }] of properties) {
       if (required && !(property in sent) && missing(row[property])) errors.push(mandatory(property));
     }
   }
   for (const [property, value] of Object.entries(sent)) {
     const { by, required, what, valid } = properties.get(property);
-    if (by === "service" || (keys && by === "create")) {
+    if (by === "service" || (created && by === "create")) {
       if (keys) row[property] = stored[property]; // ignored, as CAP ignores it
-    } else if (required && missing(row[property])) {
+    } else if (required && !draft && missing(row[property])) {
       errors.push(mandatory(property));
     } else if (value != null && !valid(value)) {
       errors.push(odataError("ASSERT_DATA_TYPE", `Value ${shown(value)} is not ${what}`, property));
@@ -129,4 +142,8 @@ async function checkInput(mock, name, row, req, keys) {
   if (errors.length) refuse(mock, errors[0]);
 }
 
-module.exports = { checkInput };
+/** The properties of a row of `name` that need a value and have none: what a draft must have before it is saved. */
+const missingIn = (name, row) =>
+  [...SETS.get(name).properties].filter(([property, { required }]) => required && missing(row[property])).map(([property]) => property);
+
+module.exports = { checkInput, missingIn, mandatory };

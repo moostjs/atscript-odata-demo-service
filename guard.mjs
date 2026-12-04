@@ -44,6 +44,8 @@ export const CAPS = {
  * largest answer is ~7 MB (all 1,000 items, each with its order, the order's items and the coffee
  * expanded), and the largest $batch ~35 MB (that part, and 99 reads of all 1,000 items). server.mjs
  * counts a set's rows before a request that adds one (checkRoom); a set not named here takes none.
+ * The count takes in the drafts of new orders and items; an Edit adds a draft of a saved order and
+ * its items, at most one each, so Orders and OrderItems hold at most twice these.
  */
 export const ROWS = { Coffees: 100, Cafes: 100, Orders: 300, OrderItems: 1000 };
 
@@ -68,13 +70,14 @@ export const RATES = {
 export const RATE_STORE = { maxEntries: 10_000, evictLast: (key) => key.startsWith("all-") };
 
 export class Refusal extends Error {
-  constructor(status, message, headers = {}) {
+  /** `code` is the error's code, as SAP CAP names some refusals; the status by default. */
+  constructor(status, message, headers = {}, code = String(status)) {
     super(message);
-    Object.assign(this, { status, headers });
+    Object.assign(this, { status, headers, code });
   }
 }
-const refuse = (status, message) => {
-  throw new Refusal(status, message);
+const refuse = (status, message, code) => {
+  throw new Refusal(status, message, {}, code);
 };
 
 // ── The service as its EDMX declares it ────────────────────────────────────────────────────────
@@ -103,40 +106,58 @@ const TYPES = new Map(
   }),
 );
 
-/** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`. Every set here has one key. */
-const keyListOf = ([key]) => {
+/** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`, and on a set with drafts also with
+ *  the saved rows or the drafts named: `(ID eq 1 or ID eq 2) and IsActiveEntity eq true`. Every set here has one key
+ *  besides IsActiveEntity. */
+const keyListOf = ([key], draft) => {
   const term = String.raw`${key} eq (?:\d+|'[\w-]*')`;
-  return new RegExp(`^(?:${term}|\\((?:${term} or )*${term}\\))$`);
+  const list = `(?:${term}|\\((?:${term} or )*${term}\\))`;
+  const which = "IsActiveEntity eq (?:true|false)";
+  return new RegExp(draft ? `^(?:${list}|${list} and ${which}|${which} and ${list})$` : `^${list}$`);
 };
 
 /** The writes the Capabilities annotations take away from a set: the code lists are read-only. */
 const RESTRICTIONS = { POST: "Insertable", PATCH: "Updatable", DELETE: "Deletable" };
+/** Each set: its type's keys and navigations, the set each navigation leads to, whether it has drafts (a draft root,
+ *  as Orders, or a draft node, as OrderItems, which changes with its root), and what it refuses and takes. On a set
+ *  with drafts, a key names IsActiveEntity too: the saved row (true) or its draft (false). */
 const SETS = new Map(
-  each(/<EntitySet Name="(\w+)" EntityType="([\w.]+)">([\s\S]*?)<\/EntitySet>/g).map(([, name, type, xml]) => [
-    name,
-    {
-      type,
-      ...TYPES.get(type),
-      keyList: keyListOf(TYPES.get(type).keys),
-      refuses: Object.keys(RESTRICTIONS).filter((method) => xml.includes(`"${RESTRICTIONS[method]}" Bool="false"`)),
-      apply: xml.includes("Aggregation.ApplySupported"),
-    },
-  ]),
+  each(/<EntitySet Name="(\w+)" EntityType="([\w.]+)">([\s\S]*?)<\/EntitySet>/g).map(([, name, type, inline]) => {
+    // its annotations, inline and out of line (as SAP CAP writes a draft root's and node's)
+    const xml = inline + (new RegExp(`<Annotations Target="${NS}\\.EntityContainer/${name}">([\\s\\S]*?)</Annotations>`).exec(edmx)?.[1] ?? "");
+    const draft = xml.includes('Term="Common.DraftRoot"') ? "root" : xml.includes('Term="Common.DraftNode"') ? "node" : undefined;
+    const { keys, navs } = TYPES.get(type);
+    return [
+      name,
+      {
+        type,
+        keys: keys.filter((key) => key !== "IsActiveEntity"),
+        navs,
+        bindings: new Map(each(/<NavigationPropertyBinding Path="(\w+)" Target="(\w+)"/g, xml).map(([, nav, set]) => [nav, set])),
+        draft,
+        keyList: keyListOf(keys, draft),
+        refuses: Object.keys(RESTRICTIONS).filter((method) => xml.includes(`"${RESTRICTIONS[method]}" Bool="false"`)),
+        apply: xml.includes("Aggregation.ApplySupported"),
+      },
+    ];
+  }),
 );
+/** The draft steps that run on a draft (Save, Prepare): every other operation of a set with drafts runs on a saved
+ *  row, Edit among them. */
+const ON_DRAFT = new Set(each(/Property="(?:ActivationAction|PreparationAction)" String="[\w.]+\.(\w+)"/g).map(([, op]) => op));
 
-/** Operation → its kind, its parameters but the binding one, and the type a bound one binds to. */
-const OPERATIONS = new Map(
-  each(/<(Action|Function) Name="(\w+)" IsBound="(true|false)"[^>]*>([\s\S]*?)<\/\1>/g).map(
-    ([, kind, name, bound, xml]) => {
-      const binding = bound === "true" ? attr(xml.match(/<Parameter\b[^>]*>/)[0], "Type") : undefined;
-      return [name, { kind, binding, fields: fieldsOf(xml) }];
-    },
-  ),
+/** Each operation: its name, its kind, its parameters but the binding one, and the type a bound one binds to. A name
+ *  may be bound to several types (draftPrepare, to an order and to an item). */
+const OPERATIONS = each(/<(Action|Function) Name="(\w+)" IsBound="(true|false)"[^>]*>([\s\S]*?)<\/\1>/g).map(
+  ([, kind, name, bound, xml]) => {
+    const binding = bound === "true" ? attr(xml.match(/<Parameter\b[^>]*>/)[0], "Type") : undefined;
+    return { name, kind, binding, fields: fieldsOf(xml) };
+  },
 );
 const IMPORTS = new Map(
   each(/<(?:Action|Function)Import Name="(\w+)" (?:Action|Function)="[\w.]+\.(\w+)"/g).map(([, name, op]) => [
     name,
-    OPERATIONS.get(op),
+    OPERATIONS.find((one) => one.name === op && !one.binding),
   ]),
 );
 const NAVS = new Set(each(/<NavigationProperty Name="(\w+)"/g).map(([, name]) => name));
@@ -148,7 +169,11 @@ const NAV_NAMES = [...NAVS].join("|");
 const setsOf = (type) =>
   `(?<set>${[...SETS].filter(([, set]) => !type || set.type === type).map(([name]) => name).join("|")})`;
 const SET = setsOf();
-const KEY = String.raw`\((?:(?<key>\w+)=)?(?:\d+|'[\w-]*')\)`; // Coffees(3), Coffees(ID=3), Countries('CO')
+// Coffees(3), Coffees(ID=3), Countries('CO'), and on a set with drafts Orders(ID=1079,IsActiveEntity=true); a
+// row's key after a navigation captures its parts as `navKey`, `navDraftKey` and `navActive`.
+const keyOf = (prefix = "", name = (group) => (prefix ? `${prefix}${group[0].toUpperCase()}${group.slice(1)}` : group)) =>
+  String.raw`\((?:(?:(?<${name("key")}>\w+)=)?(?:\d+|'[\w-]*')|(?<${name("draftKey")}>\w+)=\d+,IsActiveEntity=(?<${name("active")}>true|false))\)`;
+const KEY = keyOf();
 const OPTIONS = ["$filter", "$select", "$expand", "$orderby", "$top", "$skip", "$count", "$search", "$apply"];
 // A hint, as on an SAP system, which falls back to its default language: the service speaks English
 // only, so a read takes any value and nothing reads it (nor does the mock, which reads sap-client
@@ -156,10 +181,11 @@ const OPTIONS = ["$filter", "$select", "$expand", "$orderby", "$top", "$skip", "
 const LANGUAGE = "sap-language";
 
 /**
- * The paths the two apps call, relative to the service root, with the methods each takes, the query
+ * The paths the apps call, relative to the service root, with the methods each takes, the query
  * options it takes (all of OPTIONS unless it says; an action takes none), what a JSON body holds (a
  * row of its set, `rows`, or an action's parameters, `fields`), and whether it lists rows. A path
- * that reads also takes `sap-language` (LANGUAGE).
+ * that reads also takes `sap-language` (LANGUAGE). An operation of a set with drafts names whether
+ * it runs on a draft (`onDraft`).
  */
 const ROUTES = [
   { path: "", methods: "GET HEAD", query: [] }, // the service document; HEAD fetches a CSRF token
@@ -168,17 +194,21 @@ const ROUTES = [
   { path: SET, methods: "GET POST", rows: true, collection: true }, // a list, a new row
   { path: String.raw`${SET}/\$count`, methods: "GET" },
   { path: `${SET}${KEY}`, methods: "GET PATCH DELETE", rows: true }, // one row
-  { path: `${SET}${KEY}/(?<nav>${NAV_NAMES})`, methods: "GET" }, // an order's items, an item's order
+  // an order's items, an item's order, a draft's administrative data; a new item in an order's draft
+  { path: `${SET}${KEY}/(?<nav>${NAV_NAMES})`, methods: "GET POST" },
+  // one of an order's items, as Fiori elements reads a table row's side effects
+  { path: `${SET}${KEY}/(?<nav>${NAV_NAMES})${keyOf("nav")}`, methods: "GET", navRow: true },
   // Bound operations, each on its own set: Orders(1079)/Roastery.confirm, Coffees(3)/Roastery.stockValue()
   // and Coffees/Roastery.reprice. Then the unbound ones: receiveBeans and bestsellers(weeks=12,count=3).
-  ...[...OPERATIONS]
-    .filter(([, op]) => op.binding)
-    .map(([name, { kind, binding, fields }]) => {
-      const [, collection, type] = /^(Collection\()?([\w.]+)\)?$/.exec(binding);
-      const path = `${setsOf(type)}${collection ? "" : KEY}/${NS}\\.${name}`;
-      if (kind === "Function") return { path: `${path}\\(\\)`, methods: "GET" };
-      return { path, methods: "POST", query: [], fields };
-    }),
+  ...OPERATIONS.filter((op) => op.binding).map(({ name, kind, binding, fields }) => {
+    const [, collection, type] = /^(Collection\()?([\w.]+)\)?$/.exec(binding);
+    const path = `${setsOf(type)}${collection ? "" : KEY}/${NS}\\.${name}`;
+    const op = { name, onDraft: ON_DRAFT.has(name) };
+    if (kind === "Function") return { path: `${path}\\(\\)`, methods: "GET", op };
+    // An action of a set with drafts answers its row, which Fiori elements reads with $select and $expand.
+    const drafted = [...SETS.values()].some((set) => set.type === type && set.draft);
+    return { path, methods: "POST", query: drafted ? ["$select", "$expand"] : [], fields, op };
+  }),
   ...[...IMPORTS].map(([name, { kind, fields }]) =>
     kind === "Action"
       ? { path: name, methods: "POST", query: [], fields }
@@ -187,7 +217,7 @@ const ROUTES = [
 ].map((route) => {
   const methods = route.methods.split(" ");
   const query = [...(route.query ?? OPTIONS), ...(methods.includes("GET") ? [LANGUAGE] : [])];
-  return { ...route, re: new RegExp(`^${route.path}$`), methods, query };
+  return { ...route, re: new RegExp(`^${route.path}$`), methods, query, keyed: route.path.includes(KEY) };
 });
 
 const BASE = new URL(`http://service${ROOT}/`);
@@ -205,17 +235,33 @@ function parseTarget(target) {
   return { url, path };
 }
 
-/** The route a path takes, the set it names and whether it lists rows; a 404 for any other path. */
+/** Whether a key names a row of `set`: only its key does (`Cafes(country_code='FR')` would act on the
+ *  first café in France), and on a set with drafts both its keys, `ID=1079,IsActiveEntity=true`. */
+const keyFits = (set, key, draftKey) =>
+  draftKey ? Boolean(set?.draft) && set.keys.includes(draftKey) : !set?.draft && (!key || set.keys.includes(key));
+
+/** The route a path takes, the set it names, whether it lists rows, its navigation, and on a set with
+ *  drafts whether it names a saved row (`saved`) or a draft; a 404 for any other path. */
 function routeOf(path) {
   for (const route of ROUTES) {
     const match = route.re.exec(path);
     if (!match) continue;
-    const { set: name, key, nav } = match.groups ?? {};
+    const { set: name, key, draftKey, active, nav, navKey, navDraftKey } = match.groups ?? {};
     const set = SETS.get(name);
-    // Only a key names a row (`Cafes(country_code='FR')` would act on the first café in France), and
-    // only the set's own navigations follow from one (`Coffees(1)/order` would read every coffee).
-    if ((key && !set.keys.includes(key)) || (nav && !set.navs.has(nav))) return refuse(404, "Not found");
-    return { route, name, set, collection: Boolean(route.collection || (nav && set.navs.get(nav))) };
+    if (route.keyed && !keyFits(set, key, draftKey)) return refuse(404, "Not found");
+    // Only the set's own navigations follow from a row (`Coffees(1)/order` would read every coffee), and
+    // a row after one by its key only through a navigation to a list of rows.
+    if (nav && !set.navs.has(nav)) return refuse(404, "Not found");
+    if (route.navRow && !(set.navs.get(nav) && keyFits(SETS.get(set.bindings.get(nav)), navKey, navDraftKey))) {
+      return refuse(404, "Not found");
+    }
+    const saved = active === undefined ? undefined : active === "true";
+    // Edit and the actions run on a saved row, Save and Prepare on a draft, as SAP CAP's draft steps do.
+    if (route.op && set.draft && route.op.onDraft === saved) {
+      const which = `${set.draft === "root" ? "root " : ""}${route.op.onDraft ? "draft" : "active"} entity`;
+      return refuse(400, `Action "${route.op.name}" can only be called on the ${which}`);
+    }
+    return { route, name, set, nav, saved, collection: Boolean(route.collection || (nav && !route.navRow && set.navs.get(nav))) };
   }
   return refuse(404, "Not found");
 }
@@ -323,9 +369,11 @@ export function check(method, target, headers) {
   // The mock runs the method X-HTTP-Method names on a POST, not the one checked here.
   if ("x-http-method" in headers || "x-http-method-override" in headers) refuse(400, "X-HTTP-Method is not supported");
   const { url, path } = parseTarget(target);
-  const { route, name, set, collection } = routeOf(path);
+  const { route, name, set, nav, saved, collection } = routeOf(path);
   if (!route.methods.includes(method)) refuse(405, `${method} is not allowed here`);
-  if (route.rows && set.refuses.includes(method)) refuse(405, `The service does not allow ${method} on ${name}`);
+  // A set's Capabilities hold for its saved rows: an order is not deleted, but its draft is discarded.
+  if (route.rows && set.refuses.includes(method) && saved !== false) refuse(405, `The service does not allow ${method} on ${name}`);
+  const { rowSet, addsTo } = draftRules(method, route, name, set, nav, saved);
   const options = optionsOf(url, route);
   if (options.has("$apply") && !set?.apply) refuse(400, "$apply is not supported here");
   checkValues(options);
@@ -338,14 +386,29 @@ export function check(method, target, headers) {
   if (method === "GET" && collection && !options.has("$top") && !options.has("$apply")) {
     if (!(route.rows && listsKeys(set, options.get("$filter")))) refuse(400, "A list takes $top or a $filter of keys");
   }
-  return {
-    method,
-    path,
-    rowSet: route.rows ? set : undefined,
-    fields: route.fields,
-    addsTo: method === "POST" && route.rows ? name : undefined,
-    navs,
-  };
+  return { method, path, rowSet, fields: route.fields, addsTo, navs };
+}
+
+/**
+ * The writes a set with drafts takes, as SAP CAP takes them without its bypass of drafts: its rows change in drafts.
+ * A new draft is a POST to the root's set (Orders), a node's new row a POST to its root draft's navigation
+ * (Orders(ID=…,IsActiveEntity=false)/items); a PATCH or DELETE names a draft. Returns the set a JSON body is a row of,
+ * and the set a POST adds a row to.
+ */
+function draftRules(method, route, name, set, nav, saved) {
+  if (nav && method === "POST") {
+    const target = set.bindings.get(nav);
+    if (set.draft !== "root" || SETS.get(target)?.draft !== "node") refuse(405, `${method} is not allowed here`);
+    if (saved) refuse(405, `A saved ${name} row changes in its draft: call ${NS}.draftEdit first`);
+    return { rowSet: SETS.get(target), addsTo: target };
+  }
+  if (route.rows && set.draft && method !== "GET") {
+    if (route.collection && set.draft === "node") {
+      refuse(422, "A draft-enabled entity can only be modified via its root entity", "DRAFT_MODIFICATION_ONLY_VIA_ROOT");
+    }
+    if (saved) refuse(405, `A saved ${name} row changes in its draft (IsActiveEntity=false)`);
+  }
+  return { rowSet: route.rows ? set : undefined, addsTo: method === "POST" && route.rows ? name : undefined };
 }
 
 // ── Bodies ─────────────────────────────────────────────────────────────────────────────────────
@@ -386,7 +449,8 @@ function jsonObject(text) {
 function checkRow(text, set, method) {
   for (const name of Object.keys(jsonObject(text))) {
     if (name.includes("@") || set.navs.has(name)) refuse(400, `${name} is not a field here`);
-    if (method === "POST" && set.keys.includes(name)) refuse(400, `${name} is given by the service`);
+    const key = set.keys.includes(name) || (set.draft && name === "IsActiveEntity");
+    if (method === "POST" && key) refuse(400, `${name} is given by the service`);
   }
 }
 

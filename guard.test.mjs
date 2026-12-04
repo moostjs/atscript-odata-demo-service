@@ -1,7 +1,8 @@
 // Regression tests for the guard (guard.mjs) and the server around it: `pnpm test`.
 // Starts the service on a free port. Every hostile request must be refused before the mock sees it,
 // each within 200 ms, a write its $metadata does not allow is refused as SAP CAP refuses it
-// (service/input.js), and the requests the apps send must still work.
+// (service/input.js), the drafts of Orders and OrderItems behave as SAP CAP's do (service/Orders.js),
+// and the requests the apps send must still work.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -197,7 +198,7 @@ const HOSTILE = {
   "a GET with a broken JSON body": write("GET", "Coffees", "{broken", 400),
   "a DELETE with a body": write("DELETE", "Cafes(1)", "{}", 400),
   "DELETE on a whole set": ["DELETE", R + "Coffees", {}, 405],
-  "DELETE of an order": ["DELETE", R + "Orders(1001)", {}, 405],
+  "DELETE of an order": ["DELETE", R + "Orders(ID=1001,IsActiveEntity=true)", {}, 405],
   "POST to a code list": post("Countries", '{"code":"XX"}', 405),
   "PATCH of a code list row": write("PATCH", "Countries('CO')", '{"name":"X"}', 405),
   "PUT": write("PUT", "Cafes(1)", "{}", 405),
@@ -205,16 +206,16 @@ const HOSTILE = {
   "a key in a new row": post("Cafes", '{"ID":1,"name":"x","country_code":"CH"}', 400),
   "a part with a key in a new row": parts([[["POST", "Cafes", '{"ID":null,"name":"x","country_code":"CH"}']]], 400),
   "a navigation in a row (a deep write)": post("Orders", '{"cafe_ID":1,"items":[{"coffee_ID":3,"quantityKg":1}]}', 400),
-  "an @odata.bind in a row": write("PATCH", "Orders(1079)", '{"cafe@odata.bind":"Cafes(2)"}', 400),
+  "an @odata.bind in a row": write("PATCH", "Orders(ID=1079,IsActiveEntity=false)", '{"cafe@odata.bind":"Cafes(2)"}', 400),
   "an instance annotation in a row": post("Cafes", '{"name":"x","country_code":"CH","@odata.etag":"W/\\"x\\""}', 400),
-  "an object for an action's string": post("Orders(1079)/Roastery.cancel", '{"reason":{"a":1}}', 400),
+  "an object for an action's string": post("Orders(ID=1079,IsActiveEntity=true)/Roastery.cancel", '{"reason":{"a":1}}', 400),
   "a string for an action's integer": post("receiveBeans", '{"coffee":"3","kg":10}', 400),
   "an array body": post("Cafes", "[]", 400),
   "broken JSON": post("Cafes", '{"name":', 400),
   "a text/plain body": ["POST", R + "Cafes", { headers: { "content-type": "text/plain" }, body: "abc" }, 415],
   "a PATCH without a body": ["PATCH", R + "Cafes(1)", {}, 400],
   "a body over 256 KB": post("Cafes", JSON.stringify({ name: "x".repeat(300_000) }), 413),
-  "an action parameter over its MaxLength": post("Orders(1079)/Roastery.cancel", JSON.stringify({ reason: "x".repeat(81) }), 400),
+  "an action parameter over its MaxLength": post("Orders(ID=1079,IsActiveEntity=true)/Roastery.cancel", JSON.stringify({ reason: "x".repeat(81) }), 400),
   "an action bound to another set": post("Cafes(1)/Roastery.confirm", "{}", 404),
   "an empty POST to a set": post("Cafes", "", 400),
   "a part that POSTs nothing to a set": parts([[["POST", "Cafes"]]], 400),
@@ -234,7 +235,7 @@ const HOSTILE = {
   "a $search of 11 words": get(`Coffees?$top=1&$search=${q(`"${Array(11).fill("a").join(" ")}"`)}`, 400),
   "parentheses in $search": get(`Coffees?$top=1&$search=${q("(a OR b) AND c")}`, 400),
   "a lambda in $search": get(`Orders?$top=1&$search=${q("items/any(i:i/ID eq 1)")}`, 400),
-  "a query option on a bound action": post("Orders(1079)/Roastery.confirm?$select=ID", "", 400),
+  "a query option on a bound action": post("Coffees(1)/Roastery.retire?$select=ID", "", 400),
   "a query option on an unbound action": post("receiveBeans?$top=1", JSON.stringify({ coffee: 3, kg: 1 }), 400),
   // Paths
   "an empty segment": get("Coffees//", 400),
@@ -252,9 +253,28 @@ const HOSTILE = {
   "a navigation of another type": get("Coffees(1)/order", 404),
   // Lists
   "a list without $top": get("OrderItems", 400),
-  "an order's items without $top": get("Orders(1091)/items", 400),
+  "an order's items without $top": get("Orders(ID=1091,IsActiveEntity=true)/items", 400),
   "a list by more than its keys, without $top": get(`Orders?$filter=${q("(ID eq 1076 or status_code eq 'C')")}`, 400),
   "a part that reads a list without $top": parts([["GET", "OrderItems"]], 400),
+  // Drafts: a row of Orders or OrderItems is named by both its keys, and changes in a draft only
+  "an order by its ID alone": get("Orders(1079)", 404),
+  "an order by its ID alone, named": get("Orders(ID=1079)", 404),
+  "IsActiveEntity on a set without drafts": get("Coffees(ID=3,IsActiveEntity=true)", 404),
+  "a PATCH of a saved order": write("PATCH", "Orders(ID=1079,IsActiveEntity=true)", '{"note":"x"}', 405),
+  "a DELETE of a saved item": ["DELETE", R + "OrderItems(ID=224,IsActiveEntity=true)", {}, 405],
+  "a POST to OrderItems, not to an order's draft": post("OrderItems", '{"order_ID":1084,"coffee_ID":3,"quantityKg":1}', 422),
+  "a new item in a saved order": post("Orders(ID=1084,IsActiveEntity=true)/items", '{"coffee_ID":3}', 405),
+  "a POST to an order's café": post("Orders(ID=1084,IsActiveEntity=false)/cafe", '{"name":"x"}', 405),
+  "Edit on a draft": post("Orders(ID=1084,IsActiveEntity=false)/Roastery.draftEdit", '{"PreserveChanges":true}', 400),
+  "Save on a saved order": post("Orders(ID=1084,IsActiveEntity=true)/Roastery.draftActivate", "{}", 400),
+  "an order's action on its draft": post("Orders(ID=1084,IsActiveEntity=false)/Roastery.confirm", "", 400),
+  "IsActiveEntity in a new row": post("Orders", '{"cafe_ID":3,"IsActiveEntity":true}', 400),
+  "DraftAdministrativeData in a row": write("PATCH", "Orders(ID=1084,IsActiveEntity=false)", '{"DraftAdministrativeData":{}}', 400),
+  "a draft's parameter that Edit does not take": post("Orders(ID=1084,IsActiveEntity=true)/Roastery.draftEdit", '{"Force":true}', 400),
+  "an item by an unnamed key after a navigation": get("Orders(ID=1084,IsActiveEntity=false)/items(236)", 404),
+  "a single navigation by key": get("Orders(ID=1084,IsActiveEntity=false)/cafe(8)", 404),
+  "a path past an item by key": get("Orders(ID=1084,IsActiveEntity=false)/items(ID=236,IsActiveEntity=false)/order", 404),
+  "a PATCH through a navigation": write("PATCH", "Orders(ID=1084,IsActiveEntity=false)/items(ID=236,IsActiveEntity=false)", '{"quantityKg":1}', 405),
   // Calls hidden from the allowlist: the mock skips a character it has no token for
   "matchesPattern+(": get(`Coffees?$top=1&$filter=matchesPattern%2B(name,'a')`, 400),
   "matchesPattern~(": get(`Coffees?$top=1&$filter=matchesPattern%7E(name,'a')`, 400),
@@ -290,7 +310,7 @@ test("answers every failure as JSON, a missing row's operation as a 404", async 
     ["PATCH", "Cafes(9999)", '{"city":"x"}', 404],
     ["GET", "Coffees(999)/Roastery.stockValue()", undefined, 404],
     ["POST", "Coffees(999)/Roastery.retire", "{}", 404],
-    ["POST", "Orders(9999)/Roastery.confirm", "", 404],
+    ["POST", "Orders(ID=9999,IsActiveEntity=true)/Roastery.confirm", "", 404],
   ];
   for (const [method, path, body, status] of cases) {
     const res = await send(method, R + path, { headers: JSON_TYPE, body });
@@ -339,8 +359,14 @@ test("reads the rows of a multi-row action by key without $top, up to 201 keys",
   assert.equal((await json("GET", "Orders?$filter=ID%20eq%201076&$select=ID,canShip")).status, 200);
   assert.equal((await send("GET", R + `Orders?$filter=${keys(201)}&$select=ID`)).status, 200);
   assert.equal((await send("GET", R + `Orders?$filter=${keys(202)}&$select=ID`)).status, 400);
-  assert.equal((await send("GET", R + "Orders(1091)/items?$top=20")).status, 200); // a list
-  assert.equal((await send("GET", R + "OrderItems(1)/order")).status, 200); // one row
+  assert.equal((await send("GET", R + "Orders(ID=1091,IsActiveEntity=true)/items?$top=20")).status, 200); // a list
+  assert.equal((await send("GET", R + "OrderItems(ID=1,IsActiveEntity=true)/order")).status, 200); // one row
+  // the saved rows or the drafts named with the keys, as a client of drafts reads a multi-row action's rows
+  for (const filter of ["(ID eq 1076 or ID eq 1078) and IsActiveEntity eq true", "IsActiveEntity eq true and ID eq 1076"]) {
+    const { status, data } = await json("GET", `Orders?$filter=${q(filter)}&$select=ID`);
+    assert.equal(status, 200, filter);
+    assert.ok(data.value.length > 0, filter);
+  }
 });
 
 test("serves the landing page, the service document, a CSRF token fetch and $metadata", async () => {
@@ -393,7 +419,7 @@ test("searches as the apps do: a quoted word, or a phrase of up to 10 words", as
 test("reads a row by key, an order with its items and the Sold column's or-chain", async () => {
   assert.equal((await json("GET", "Coffees(3)?$select=ID,name")).data.ID, 3);
   assert.equal((await json("GET", "Coffees(ID=3)")).data.ID, 3); // the form the clients send
-  assert.ok((await json("GET", "Orders(1091)?$expand=items")).data.items.length > 0);
+  assert.ok((await json("GET", "Orders(ID=1091,IsActiveEntity=true)?$expand=items")).data.items.length > 0);
   const sold = await json("GET", SOLD);
   assert.equal(sold.status, 200);
   assert.ok(sold.data.value.length > 0);
@@ -467,9 +493,10 @@ test("runs each bound and unbound operation", async () => {
   assert.equal((await json("POST", "Coffees(5)/Roastery.retire", { reason: "test" }, { "If-Match": etag })).data.active, false);
   assert.ok((await json("GET", "Coffees(ID=3)/Roastery.stockValue()")).data.value > 0);
   assert.ok((await json("POST", "Coffees/Roastery.reprice", { percent: 1 })).data.value > 0);
-  assert.equal((await json("POST", "Orders(ID=1079)/Roastery.confirm")).data.status_code, "C");
-  assert.equal((await json("POST", "Orders(1076)/Roastery.ship")).data.status_code, "S");
-  assert.equal((await json("POST", "Orders(1082)/Roastery.cancel", { reason: "test" })).data.status_code, "X");
+  assert.equal((await json("POST", "Orders(ID=1079,IsActiveEntity=true)/Roastery.confirm")).data.status_code, "C");
+  assert.equal((await json("POST", "Orders(ID=1076,IsActiveEntity=true)/Roastery.ship")).data.status_code, "S");
+  const cancelled = await json("POST", "Orders(ID=1082,IsActiveEntity=true)/Roastery.cancel", { reason: "test" });
+  assert.equal(cancelled.data.status_code, "X");
   assert.equal((await json("POST", "receiveBeans", { coffee: 3, kg: 10 })).data.ID, 3);
   assert.equal((await json("GET", "bestsellers(weeks=12,count=3)")).data.value.length, 3);
 });
@@ -495,7 +522,7 @@ test("gives a field that always holds a value its default when a write leaves it
   assert.equal((await json("PATCH", `Coffees(${created.data.ID})`, nulls, etag)).status, 200);
   assert.deepEqual(pick((await json("GET", `Coffees(${created.data.ID})`)).data), pick(created.data));
   const cafe = (await json("GET", "Cafes(3)")).data;
-  const order = (await json("POST", "Orders", { cafe_ID: 3, city: "" })).data;
+  const order = (await json("POST", "Orders", { cafe_ID: 3, city: "" })).data; // a new order's draft
   assert.deepEqual([order.city, order.note], [cafe.city, ""]); // the café's city, and no note
 });
 
@@ -510,6 +537,17 @@ const refusal = (code, message, target, details) => ({
   "@Common.numericSeverity": 4,
 });
 const MISSING = "Provide the missing value.";
+/** An order's saved row and its draft, by key. */
+const savedOf = (id) => `Orders(ID=${id},IsActiveEntity=true)`;
+const draftOf = (id) => `Orders(ID=${id},IsActiveEntity=false)`;
+const itemOf = (id, saved = false) => `OrderItems(ID=${id},IsActiveEntity=${saved})`;
+/** If-Match: *, as Atscript OData sends it on a draft. */
+const ANY = { "If-Match": "*" };
+/** Edit: a saved order's draft, with the order's version token. */
+async function editOrder(id, preserve = true) {
+  const { data } = await json("GET", savedOf(id));
+  return json("POST", `${savedOf(id)}/Roastery.draftEdit`, { PreserveChanges: preserve }, { "If-Match": data["@odata.etag"] });
+}
 const COFFEE = { name: "Input Test", origin_code: "CO", process_code: "W", price: 20, costPrice: 10 };
 const coffeeCount = async () => Number((await send("GET", R + "Coffees/$count")).text);
 /** A new coffee, its path and its If-Match. */
@@ -535,11 +573,13 @@ test("refuses a required field left out, null or blank (ASSERT_MANDATORY)", asyn
   }
   assert.deepEqual((await json("GET", path)).data.name, COFFEE.name);
   // what the service fills in counts: an order's ship-to country is its café's
-  assert.equal((await json("POST", "Orders", { cafe_ID: 3 })).status, 201);
+  const { data } = await json("POST", "Orders", { cafe_ID: 3 });
+  assert.equal((await json("POST", `${draftOf(data.ID)}/Roastery.draftActivate`, undefined, ANY)).status, 201);
 });
 
 test("refuses a value of the wrong type, on its field (ASSERT_DATA_TYPE)", async () => {
   const number = "a number with at most 7 digits before the point and 2 after";
+  const order = (await json("POST", "Orders", { cafe_ID: 1 })).data; // a new order's draft, for its items
   const cases = [
     ["POST", "Coffees", { ...COFFEE, price: "abc" }, "price", `Value abc is not ${number}`],
     ["POST", "Coffees", { ...COFFEE, stockKg: "abc" }, "stockKg", "Value abc is not a whole number"],
@@ -547,7 +587,7 @@ test("refuses a value of the wrong type, on its field (ASSERT_DATA_TYPE)", async
     ["POST", "Coffees", { ...COFFEE, name: { a: 1 } }, "name", 'Value {"a":1} is not a text of at most 60 characters'],
     ["POST", "Coffees", { ...COFFEE, active: "yes" }, "active", "Value yes is not true or false"],
     ["POST", "Orders", { cafe_ID: 1, orderDate: "2026-13-45" }, "orderDate", "Value 2026-13-45 is not a date (YYYY-MM-DD)"],
-    ["POST", "OrderItems", { order_ID: "1084", coffee_ID: 3, quantityKg: 1 }, "order_ID", "Value 1084 is not a whole number"],
+    ["POST", `${draftOf(order.ID)}/items`, { coffee_ID: "3", quantityKg: 1 }, "coffee_ID", "Value 3 is not a whole number"],
     ["PATCH", "Coffees(1)", { price: "cheap" }, "price", `Value cheap is not ${number}`],
   ];
   for (const [method, path, body, target, message] of cases) {
@@ -597,12 +637,13 @@ test("ignores a computed property, as CAP does: the service sets it", async () =
   const { originName, regionName, currency_code, modifiedAt } = created.data;
   assert.deepEqual([originName, regionName, currency_code], ["Colombia", null, "EUR"]);
   assert.notEqual(modifiedAt, sent.modifiedAt);
-  const order = (await json("POST", "Orders", { cafe_ID: 3, status_code: "S", total: 99 })).data;
+  const order = (await json("POST", "Orders", { cafe_ID: 3, status_code: "S", total: 99 })).data; // a draft
   assert.deepEqual([order.status_code, order.total], ["N", 0]);
-  const patch = { status_code: "S", total: 99, canShip: true, cafeName: "Elsewhere", note: "Computed test" };
-  const res = await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] });
+  const patch = { status_code: "S", total: 99, canShip: true, cafeName: "Elsewhere", note: "Computed test", HasDraftEntity: true };
+  const res = await json("PATCH", draftOf(order.ID), patch, { "If-Match": order["@odata.etag"] });
   assert.equal(res.status, 200, res.text);
-  const after = (await json("GET", `Orders(${order.ID})`)).data;
+  const after = (await json("GET", draftOf(order.ID))).data;
+  assert.equal(after.HasDraftEntity, false);
   const kept = [after.status_code, after.total, after.canShip, after.cafeName, after.note];
   assert.deepEqual(kept, ["N", 0, false, order.cafeName, "Computed test"]);
 });
@@ -614,14 +655,22 @@ test("keeps the URL's key over one in a PATCH body, and an order's café (Core.I
   assert.deepEqual([renamed.data.ID, renamed.data.notes], [coffee.ID, "Key test"]);
   assert.equal((await json("GET", path)).data.notes, "Key test");
   assert.equal((await json("GET", "Coffees(9999)")).status, 404);
-  let order = (await json("POST", "Orders", { cafe_ID: 3 })).data;
-  for (const patch of [{ cafe_ID: 4, note: "Ring twice" }, { cafe_ID: null }]) {
-    const res = await json("PATCH", `Orders(${order.ID})`, patch, { "If-Match": order["@odata.etag"] });
+  // a new order's draft may still change its café, and the ship-to country and city follow it
+  const created = (await json("POST", "Orders", { cafe_ID: 3 })).data;
+  const cafe = (await json("GET", "Cafes(4)")).data;
+  const moved = (await json("PATCH", draftOf(created.ID), { cafe_ID: 4, country_code: null, city: "" }, ANY)).data;
+  assert.deepEqual([moved.cafe_ID, moved.country_code, moved.city], [4, cafe.country_code, cafe.city]);
+  assert.equal((await json("POST", `${draftOf(created.ID)}/Roastery.draftActivate`, undefined, ANY)).status, 201);
+  // once saved, its draft keeps it
+  let order = (await editOrder(created.ID)).data;
+  for (const patch of [{ cafe_ID: 5, note: "Ring twice" }, { cafe_ID: null }]) {
+    const res = await json("PATCH", draftOf(order.ID), patch, { "If-Match": order["@odata.etag"] });
     assert.equal(res.status, 200, res.text);
     order = res.data;
   }
-  const after = (await json("GET", `Orders(${order.ID})`)).data;
-  assert.deepEqual([after.cafe_ID, after.cafeName, after.note], [3, order.cafeName, "Ring twice"]);
+  assert.equal((await json("POST", `${draftOf(order.ID)}/Roastery.draftActivate`, undefined, ANY)).status, 200);
+  const after = (await json("GET", savedOf(order.ID))).data;
+  assert.deepEqual([after.cafe_ID, after.cafeName, after.note], [4, cafe.name, "Ring twice"]);
 });
 
 test("answers several problems at once as MULTIPLE_ERRORS, each in details on its field", async () => {
@@ -685,13 +734,255 @@ test("refuses a coffee whose region is not in its origin, on the region_code fie
   assert.equal((await json("PATCH", path, none, { "If-Match": both.data["@odata.etag"] })).status, 200);
 });
 
-test("holds an order to 20 items", async () => {
-  const item = { order_ID: 1084, coffee_ID: 3, quantityKg: 1 }; // 1084 is a new order
-  const items = (await json("GET", "OrderItems?$top=1&$filter=order_ID%20eq%201084&$count=true")).data["@odata.count"];
-  for (let i = items; i < 20; i++) assert.equal((await json("POST", "OrderItems", item)).status, 201);
-  const refused = await json("POST", "OrderItems", item);
+test("holds an order to 20 items, also in its draft", async () => {
+  assert.equal((await editOrder(1084)).status, 201); // 1084 is a new order
+  const item = { coffee_ID: 3, quantityKg: 1 };
+  const items = (await json("GET", `${draftOf(1084)}/items?$top=1&$count=true`)).data["@odata.count"];
+  for (let i = items; i < 20; i++) assert.equal((await json("POST", `${draftOf(1084)}/items`, item)).status, 201);
+  const refused = await json("POST", `${draftOf(1084)}/items`, item);
   assert.equal(refused.status, 400);
   assert.equal(refused.data.error.code, "ORDER_FULL");
+  assert.equal((await send("DELETE", R + draftOf(1084), { headers: ANY })).status, 204);
+});
+
+// ── Drafts: Orders and OrderItems change as SAP CAP's draft-enabled entities do ────────────────
+
+/** The draft's messages, as a failed Save keeps them. */
+const draftMessages = async (id) => (await json("GET", `${draftOf(id)}?$select=DraftMessages`)).data.DraftMessages;
+/** A $batch's JSON answers, in order. */
+const partBodies = (text) => [...text.matchAll(/^\{.*\}$/gm)].map(([line]) => JSON.parse(line));
+
+test("edits an order in a draft and saves it: Edit, a changed item, Prepare, Save", async () => {
+  const before = (await json("GET", `${savedOf(1086)}?$expand=items`)).data;
+  const edit = await editOrder(1086);
+  assert.equal(edit.status, 201, edit.text);
+  assert.equal(edit.headers.location, "../Orders(ID=1086,IsActiveEntity=false)");
+  const draft = edit.data;
+  assert.deepEqual([draft.IsActiveEntity, draft.HasActiveEntity, draft.HasDraftEntity], [false, true, false]);
+  assert.deepEqual(draft.DraftMessages, []);
+  assert.equal(draft.canConfirm, false); // the actions run on the saved order
+  assert.equal("DraftAdministrativeData" in draft, false); // only when expanded
+  const admin = await json("GET", `${savedOf(1086)}/DraftAdministrativeData`);
+  assert.equal(admin.status, 200);
+  assert.deepEqual([admin.data.DraftIsCreatedByMe, admin.data.InProcessByUser], [true, "anonymous"]);
+  // the draft's items, and a change to one: its amount and the draft's total follow, its token is the item's own
+  const items = (await json("GET", `${draftOf(1086)}/items?$top=20`)).data.value;
+  assert.equal(items.length, before.items.length);
+  const [item] = items;
+  const kg = item.quantityKg + 1;
+  const changed = await json("PATCH", itemOf(item.ID), { quantityKg: kg }, { "If-Match": item["@odata.etag"] });
+  assert.equal(changed.status, 200, changed.text);
+  const amount = Math.round(item.unitPrice * kg * 100) / 100;
+  assert.equal(changed.data.amount, amount);
+  const total = Math.round((before.total - item.amount + amount) * 100) / 100;
+  const order = (await json("GET", draftOf(1086))).data;
+  assert.equal(order.total, total);
+  assert.equal(order["@odata.etag"], draft["@odata.etag"]); // the service's total is not the caller's change
+  // a read that does not name IsActiveEntity reads the saved rows, as SAP CAP reads them
+  const ids = (await json("GET", "Orders?$top=200&$select=ID")).data.value.map((one) => one.ID);
+  assert.equal(ids.filter((id) => id === 1086).length, 1);
+  const drafts = (await json("GET", "Orders?$filter=IsActiveEntity%20eq%20false&$top=50&$select=ID")).data.value;
+  assert.ok(drafts.some((one) => one.ID === 1086));
+  assert.equal(Number((await send("GET", R + "Orders/$count")).text), ids.length);
+  // Prepare and Save, as Fiori elements sends them
+  const prepared = await json("POST", `${draftOf(1086)}/Roastery.draftPrepare`, { SideEffectsQualifier: "" }, { "If-Match": order["@odata.etag"] });
+  assert.equal(prepared.status, 200, prepared.text);
+  const saved = await json("POST", `${draftOf(1086)}/Roastery.draftActivate?$select=ID,total`, {}, ANY);
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(saved.headers.location, "../Orders(ID=1086,IsActiveEntity=true)");
+  const after = (await json("GET", `${savedOf(1086)}?$expand=items`)).data;
+  assert.deepEqual([after.total, after.HasDraftEntity, after.status_code], [total, false, "N"]);
+  assert.equal(after.items.find((one) => one.ID === item.ID).amount, amount);
+  assert.notEqual(after["@odata.etag"], before["@odata.etag"]);
+  assert.equal((await json("GET", draftOf(1086))).status, 404);
+  assert.equal((await json("GET", `${savedOf(1086)}/DraftAdministrativeData`)).status, 404); // no draft
+});
+
+test("takes Atscript OData's one-save sequence, If-Match: * on the draft", async () => {
+  // an item's order, whether it has a draft, Edit with the caller's token
+  const { data: order } = await json("GET", `${itemOf(261, true)}/order?$select=ID`);
+  assert.equal(order.ID, 1093);
+  assert.equal((await json("GET", `${savedOf(1093)}/DraftAdministrativeData`)).status, 404);
+  const { data: saved } = await json("GET", savedOf(1093));
+  const edit = await json("POST", `${savedOf(1093)}/Roastery.draftEdit`, { PreserveChanges: true }, { "If-Match": saved["@odata.etag"] });
+  assert.equal(edit.status, 201, edit.text);
+  // the order's and its items' changes, each with If-Match: *
+  assert.equal((await json("PATCH", draftOf(1093), { note: "One save" }, ANY)).status, 200);
+  assert.equal((await json("PATCH", itemOf(261), { quantityKg: 6 }, ANY)).status, 200);
+  const added = await json("POST", `${draftOf(1093)}/items`, { coffee_ID: 3, quantityKg: 2 });
+  assert.equal(added.status, 201, added.text);
+  assert.equal(added.data.order_ID, 1093);
+  assert.equal((await send("DELETE", R + itemOf(262), { headers: ANY })).status, 204);
+  // Prepare and Save, without a body
+  assert.equal((await send("POST", R + `${draftOf(1093)}/Roastery.draftPrepare`, { headers: ANY })).status, 200);
+  const done = await send("POST", R + `${draftOf(1093)}/Roastery.draftActivate`, { headers: ANY });
+  assert.equal(done.status, 200, done.text);
+  const after = (await json("GET", `${savedOf(1093)}?$expand=items($select=ID,quantityKg)`)).data;
+  assert.equal(after.note, "One save");
+  assert.deepEqual(after.items.map(({ ID, quantityKg }) => [ID, quantityKg]).sort(), [[261, 6], [263, 10], [added.data.ID, 2]].sort());
+  // the saved rows, read by key with IsActiveEntity
+  const filter = q("(ID eq 1093 or ID eq 1094) and IsActiveEntity eq true");
+  assert.equal((await json("GET", `Orders?$filter=${filter}&$select=ID`)).data.value.length, 2);
+  // and a discard, on a draft's key
+  assert.equal((await editOrder(1093)).status, 201);
+  assert.equal((await send("DELETE", R + draftOf(1093), { headers: ANY })).status, 204);
+});
+
+test("refuses Edit without If-Match (428), with a stale one (412), and twice while keeping changes (409)", async () => {
+  const edit = (headers, body = { PreserveChanges: true }) => json("POST", `${savedOf(1089)}/Roastery.draftEdit`, body, headers);
+  const none = await edit({});
+  assert.equal(none.status, 428);
+  assert.deepEqual(none.data.error, refusal("428", "Precondition Required"));
+  assert.equal((await edit({ "If-Match": 'W/"stale"' })).status, 412);
+  const { data } = await json("GET", savedOf(1089));
+  const token = { "If-Match": data["@odata.etag"] };
+  assert.equal((await edit(token)).status, 201);
+  const again = await edit(token);
+  assert.equal(again.status, 409);
+  assert.deepEqual(again.data.error, refusal("DRAFT_ALREADY_EXISTS", "A draft for this entity already exists"));
+  // the draft is shared (the service has no users): PreserveChanges false replaces it
+  assert.equal((await json("PATCH", draftOf(1089), { note: "Replaced" }, ANY)).status, 200);
+  assert.equal((await edit(token, { PreserveChanges: false })).status, 201);
+  assert.equal((await json("GET", draftOf(1089))).data.note, data.note);
+  // a closed order is not edited
+  const closed = await json("POST", `${savedOf(1001)}/Roastery.draftEdit`, { PreserveChanges: true }, ANY);
+  assert.deepEqual([closed.status, closed.data.error.code], [400, "ORDER_CLOSED"]);
+  // a draft's own steps want a token too
+  assert.equal((await json("PATCH", draftOf(1089), { note: "x" })).status, 428);
+  assert.equal((await json("POST", `${draftOf(1089)}/Roastery.draftPrepare`, {})).status, 428);
+  assert.equal((await json("POST", `${draftOf(1089)}/Roastery.draftActivate`, {})).status, 428);
+  assert.equal((await send("DELETE", R + draftOf(1089))).status, 428);
+  assert.equal((await send("DELETE", R + draftOf(1089), { headers: ANY })).status, 204);
+});
+
+test("takes any value of the right type in a draft, and checks the whole order on Save, as SAP CAP does", async () => {
+  assert.equal((await editOrder(1090)).status, 201);
+  // a draft takes incomplete data, but not a value of another type
+  assert.equal((await json("PATCH", draftOf(1090), { country_code: null }, ANY)).status, 200);
+  const typed = await json("PATCH", draftOf(1090), { deliveryDate: "2026-13-45" }, ANY);
+  assert.deepEqual([typed.status, typed.data.error.code, typed.data.error.target], [400, "ASSERT_DATA_TYPE", "deliveryDate"]);
+  const added = (await json("POST", `${draftOf(1090)}/items`, { coffee_ID: 3 })).data;
+  assert.equal(added.quantityKg, null);
+  // Save: first a value missing, each on its field from the action's binding parameter, `in`
+  const missing = await json("POST", `${draftOf(1090)}/Roastery.draftActivate`, {}, ANY);
+  assert.equal(missing.status, 400);
+  const itemKg = `in/items(ID=${added.ID},IsActiveEntity=false)/quantityKg`;
+  assert.deepEqual(
+    missing.data.error,
+    refusal("MULTIPLE_ERRORS", "Multiple errors occurred, see details below.", "in", [
+      refusal("ASSERT_MANDATORY", MISSING, "in/country_code"),
+      refusal("ASSERT_MANDATORY", MISSING, itemKg),
+    ]),
+  );
+  // the draft keeps them in DraftMessages, each target from the service root, until its field changes
+  const path = "/Orders(ID=1090,IsActiveEntity=false)";
+  assert.deepEqual((await draftMessages(1090)).map((one) => one.target), [`${path}/country_code`, `${path}${itemKg.slice(2)}`]);
+  assert.equal((await json("PATCH", draftOf(1090), { country_code: "DE" }, ANY)).status, 200);
+  assert.deepEqual((await draftMessages(1090)).map((one) => one.target), [`${path}${itemKg.slice(2)}`]);
+  // then the service's rules, collected the same way
+  const coffee = (await json("GET", "Coffees(3)")).data;
+  assert.equal((await json("PATCH", itemOf(added.ID), { quantityKg: coffee.stockKg + 1 }, ANY)).status, 200);
+  assert.equal((await json("PATCH", draftOf(1090), { deliveryDate: "2020-01-01" }, ANY)).status, 200);
+  const rules = await json("POST", `${draftOf(1090)}/Roastery.draftActivate`, {}, ANY);
+  assert.equal(rules.status, 400);
+  const each = rules.data.error.details.map(({ code, target }) => [code, target]);
+  assert.deepEqual(each, [["DELIVERY_BEFORE_ORDER", "in/deliveryDate"], ["NOT_IN_STOCK", itemKg]]);
+  // one error alone is the error itself
+  assert.equal((await json("PATCH", draftOf(1090), { deliveryDate: null }, ANY)).status, 200);
+  const alone = await json("POST", `${draftOf(1090)}/Roastery.draftActivate`, {}, ANY);
+  assert.deepEqual([alone.data.error.code, alone.data.error.target], ["NOT_IN_STOCK", itemKg]);
+  assert.equal((await json("PATCH", itemOf(added.ID), { quantityKg: 1 }, ANY)).status, 200);
+  const done = await json("POST", `${draftOf(1090)}/Roastery.draftActivate`, {}, ANY);
+  assert.equal(done.status, 200, done.text);
+  assert.equal(done.data.country_code, "DE");
+});
+
+test("makes a new order as a draft, with its café's country and city, and saves it with 201", async () => {
+  const cafe = (await json("GET", "Cafes(5)")).data;
+  const created = await json("POST", "Orders", { cafe_ID: 5, note: "New" });
+  assert.equal(created.status, 201, created.text);
+  const order = created.data;
+  assert.deepEqual([order.IsActiveEntity, order.HasActiveEntity, order.status_code], [false, false, "N"]);
+  assert.deepEqual([order.country_code, order.city, order.cafeName], [cafe.country_code, cafe.city, cafe.name]);
+  assert.equal((await json("POST", `${draftOf(order.ID)}/items`, { coffee_ID: 3, quantityKg: 2 })).status, 201);
+  assert.equal((await json("GET", savedOf(order.ID))).status, 404); // not saved yet
+  const saved = await json("POST", `${draftOf(order.ID)}/Roastery.draftActivate`, {}, ANY);
+  assert.equal(saved.status, 201, saved.text);
+  assert.equal(saved.headers.location, `../Orders(ID=${order.ID},IsActiveEntity=true)`);
+  const after = (await json("GET", `${savedOf(order.ID)}?$expand=items`)).data;
+  assert.deepEqual([after.status_code, after.canConfirm, after.items.length, after.total], ["N", true, 1, after.items[0].amount]);
+  // an order without a café is not saved
+  const empty = (await json("POST", "Orders", {})).data;
+  const refused = await json("POST", `${draftOf(empty.ID)}/Roastery.draftActivate`, {}, ANY);
+  assert.deepEqual(refused.data.error.details.map((one) => one.target), ["in/country_code", "in/cafe_ID"]);
+  assert.equal((await send("DELETE", R + draftOf(empty.ID), { headers: ANY })).status, 204);
+});
+
+test("discards a draft: the saved order and its items are as they were", async () => {
+  const before = (await json("GET", `${savedOf(1092)}?$expand=items`)).data;
+  assert.equal((await editOrder(1092)).status, 201);
+  assert.equal((await json("PATCH", draftOf(1092), { note: "Gone" }, ANY)).status, 200);
+  assert.equal((await send("DELETE", R + itemOf(before.items[0].ID), { headers: ANY })).status, 204);
+  assert.equal((await json("GET", savedOf(1092))).data.HasDraftEntity, true);
+  assert.equal((await send("DELETE", R + draftOf(1092), { headers: ANY })).status, 204);
+  const after = (await json("GET", `${savedOf(1092)}?$expand=items`)).data;
+  assert.deepEqual([after.note, after.total, after.HasDraftEntity, after.items.length], [before.note, before.total, false, before.items.length]);
+  assert.equal((await json("GET", `${draftOf(1092)}/items?$top=20`)).data.value.length, 0);
+});
+
+test("runs an order's actions on the saved order while it has a draft; Save keeps its status, and its items once confirmed", async () => {
+  assert.equal((await editOrder(1094)).status, 201);
+  assert.equal((await json("POST", `${savedOf(1094)}/Roastery.confirm`)).data.status_code, "C");
+  assert.equal((await json("PATCH", draftOf(1094), { note: "Confirmed meanwhile" }, ANY)).status, 200);
+  const saved = await json("POST", `${draftOf(1094)}/Roastery.draftActivate`, {}, ANY);
+  assert.deepEqual([saved.status, saved.data.status_code, saved.data.canShip], [200, "C", true]);
+  // a confirmed order changes, but not its items
+  assert.equal((await editOrder(1094)).status, 201);
+  const [item] = (await json("GET", `${draftOf(1094)}/items?$top=1`)).data.value;
+  assert.equal((await json("PATCH", itemOf(item.ID), { quantityKg: 1 }, ANY)).status, 200);
+  const locked = await json("POST", `${draftOf(1094)}/Roastery.draftActivate`, {}, ANY);
+  assert.deepEqual(
+    locked.data.error,
+    refusal("ORDER_LOCKED", "Order 1094 is confirmed; its items are locked", `in/items(ID=${item.ID},IsActiveEntity=false)/quantityKg`),
+  );
+  assert.equal((await send("DELETE", R + draftOf(1094), { headers: ANY })).status, 204);
+  // the $apply reads count saved orders only, drafts or not
+  const count = async () => (await json("GET", OVERVIEW[0])).data.value.reduce((sum, one) => sum + one.orders, 0);
+  const before = await count();
+  assert.equal((await editOrder(1095)).status, 201);
+  assert.equal(await count(), before);
+  assert.equal((await send("DELETE", R + draftOf(1095), { headers: ANY })).status, 204);
+});
+
+test("answers Fiori elements' draft requests in a $batch: a change and its side effects, then Prepare and Save", async () => {
+  assert.equal((await editOrder(1087)).status, 201);
+  const [item] = (await json("GET", `${draftOf(1087)}/items?$top=1`)).data.value;
+  const { data: order } = await json("GET", draftOf(1087));
+  const select = "$select=DraftMessages,HasActiveEntity,HasDraftEntity,ID,IsActiveEntity,total&$expand=DraftAdministrativeData($select=DraftIsCreatedByMe,DraftUUID,InProcessByUser)";
+  const change = await batch(
+    batchBody([
+      [
+        ["PATCH", itemOf(item.ID), JSON.stringify({ quantityKg: item.quantityKg + 1 }), { "If-Match": item["@odata.etag"] }],
+        ["GET", `${draftOf(1087)}?$select=total`],
+        ["GET", `${draftOf(1087)}/items(ID=${item.ID},IsActiveEntity=false)?$select=amount,coffeeName,unitPrice`],
+      ],
+    ]),
+  );
+  assert.deepEqual(partStatuses(change.text), [200, 200, 200], change.text.slice(0, 400));
+  const save = await batch(
+    batchBody([
+      [
+        ["POST", `${draftOf(1087)}/Roastery.draftPrepare`, JSON.stringify({ SideEffectsQualifier: "" }), { "If-Match": order["@odata.etag"] }],
+        ["POST", `${draftOf(1087)}/Roastery.draftActivate?${select}`, "{}", ANY],
+      ],
+    ]),
+  );
+  assert.deepEqual(partStatuses(save.text), [200, 200], save.text.slice(0, 400));
+  const answer = partBodies(save.text).at(-1);
+  assert.deepEqual([answer.IsActiveEntity, answer.HasDraftEntity, answer.DraftAdministrativeData], [true, false, null]);
+  // the list, as Fiori elements reads it: own drafts and the saved orders without one
+  const list = `Orders?$count=true&$select=ID,IsActiveEntity&$expand=DraftAdministrativeData($select=DraftUUID,InProcessByUser)&$filter=${q("(IsActiveEntity eq false or SiblingEntity/IsActiveEntity eq null)")}&$top=30`;
+  assert.equal((await json("GET", list)).status, 200);
 });
 
 test("creates a row, and refuses one beyond its set's cap with 507", async () => {
@@ -914,8 +1205,12 @@ test("rate-limits the reset route per visitor, before it compares the token", as
   assert.ok(Number(refused.headers["retry-after"]) > 0);
 });
 
-test("resets the data with the token", async () => {
+test("resets the data with the token, drafts and all", async () => {
+  assert.equal((await editOrder(1096)).status, 201);
+  assert.equal((await json("GET", "Orders?$filter=IsActiveEntity%20eq%20false&$top=1")).data.value.length, 1);
   assert.equal((await send("POST", R + "$metadata/reload", { headers: { "x-reset-token": TOKEN } })).status, 200);
+  assert.equal((await json("GET", "Orders?$filter=IsActiveEntity%20eq%20false&$top=1")).data.value.length, 0);
+  assert.equal((await json("GET", savedOf(1096))).data.HasDraftEntity, false);
   assert.equal(Number((await send("GET", R + "Cafes/$count")).text), 24);
   assert.equal((await json("GET", "Coffees(5)")).data.active, true);
 });

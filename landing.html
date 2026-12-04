@@ -48,10 +48,14 @@
   <ul class="urls">
     <li><a href="/odata/v4/roastery/Coffees?$top=3">Coffees?$top=3</a><span>Three coffees</span></li>
     <li><a href="/odata/v4/roastery/Orders?$filter=status_code eq 'C'&$orderby=orderDate desc&$top=10">Orders?$filter=status_code eq 'C'&amp;$orderby=orderDate desc&amp;$top=10</a><span>The ten newest confirmed orders</span></li>
-    <li><a href="/odata/v4/roastery/Orders(1091)?$expand=items">Orders(1091)?$expand=items</a><span>One order with its items</span></li>
+    <li><a href="/odata/v4/roastery/Orders(ID=1091,IsActiveEntity=true)?$expand=items">Orders(ID=1091,IsActiveEntity=true)?$expand=items</a><span>One order with its items</span></li>
+    <li><a href="/odata/v4/roastery/Orders?$filter=IsActiveEntity eq false&$top=10">Orders?$filter=IsActiveEntity eq false&amp;$top=10</a><span>The orders someone is changing right now: their drafts</span></li>
     <li><a href="/odata/v4/roastery/Orders?$apply=groupby((status_code,statusName),aggregate($count as orders))">Orders?$apply=groupby((status_code,statusName),aggregate($count as orders))</a><span>Orders per status</span></li>
     <li><a href="/odata/v4/roastery/bestsellers(weeks=12,count=3)">bestsellers(weeks=12,count=3)</a><span>An unbound function: the three coffees ordered most in 12 weeks</span></li>
   </ul>
+  <p>Orders change in drafts, as in SAP CAP: <code>Roastery.draftEdit</code> on an order makes its draft, PATCH and
+    POST change the draft and its items, <code>Roastery.draftActivate</code> saves it, and DELETE on the draft
+    discards it. Coffees and cafés change directly.</p>
   <p>No CORS: call the service from a server, or from a page through a proxy on its own origin, as the apps do.</p>
 
   <h2>The demos</h2>
