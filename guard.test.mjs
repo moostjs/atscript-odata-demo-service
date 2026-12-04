@@ -467,6 +467,31 @@ test("refuses a reprice that takes a price below its cost, and changes no price"
   assert.ok(after.every((coffee) => !coffee.active || coffee.price >= coffee.costPrice));
 });
 
+test("refuses a coffee whose region is not in its origin, on the region_code field", async () => {
+  const coffee = { name: "Region Test", origin_code: "KE", region_code: "PA-BOQ", process_code: "W", price: 20, costPrice: 10 };
+  const refused = await json("POST", "Coffees", coffee);
+  assert.equal(refused.status, 400, refused.text);
+  const error = { code: "REGION_NOT_IN_ORIGIN", message: "Boquete is not a region of Kenya", target: "region_code" };
+  assert.deepEqual(refused.data.error, error);
+  const created = await json("POST", "Coffees", { ...coffee, region_code: "KE-NYE" });
+  assert.equal(created.status, 201, created.text);
+  const path = `Coffees(${created.data.ID})`;
+  const etag = { "If-Match": created.data["@odata.etag"] };
+  const moved = await json("PATCH", path, { origin_code: "PA" }, etag); // the region kept is not in the new origin
+  assert.equal(moved.status, 400, moved.text);
+  assert.deepEqual([moved.data.error.code, moved.data.error.target], ["REGION_NOT_IN_ORIGIN", "region_code"]);
+  const changeset = await batch(batchBody([[["PATCH", path, JSON.stringify({ region_code: "PA-BOQ" }), etag]]]));
+  assert.deepEqual(partStatuses(changeset.text), [400], changeset.text.slice(0, 400));
+  assert.match(changeset.text, /"code":"REGION_NOT_IN_ORIGIN"[^}]*"target":"region_code"/);
+  const stored = (await json("GET", path)).data;
+  assert.deepEqual([stored.origin_code, stored.region_code], ["KE", "KE-NYE"]); // neither refusal stored anything
+  const both = await json("PATCH", path, { origin_code: "PA", region_code: "PA-BOQ" }, etag);
+  assert.equal(both.status, 200, both.text);
+  assert.deepEqual([both.data.originName, both.data.regionName], ["Panama", "Boquete"]);
+  const none = { origin_code: "KE", region_code: null }; // no region is fine
+  assert.equal((await json("PATCH", path, none, { "If-Match": both.data["@odata.etag"] })).status, 200);
+});
+
 test("holds an order to 20 items", async () => {
   const item = { order_ID: 1084, coffee_ID: 3, quantityKg: 1 }; // 1084 is a new order
   const items = (await json("GET", "OrderItems?$top=1&$filter=order_ID%20eq%201084&$count=true")).data["@odata.count"];

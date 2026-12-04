@@ -7,6 +7,8 @@ const read = (file) => JSON.parse(readFileSync(join(__dirname, file), "utf8"));
 const names = (file) => new Map(read(file).map((row) => [row.code, row.name]));
 const countries = names("Countries.json");
 const regions = names("Regions.json");
+/** Each region's country: a coffee's region lies in its origin. */
+const regionCountry = new Map(read("Regions.json").map((row) => [row.code, row.country_code]));
 const processes = names("Processes.json");
 const statuses = names("OrderStatuses.json");
 
@@ -158,5 +160,6 @@ async function writeRow(mock, name, keys, patch, req) {
 }
 
 module.exports = {
-  seed, derive, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, fail, info, checkToken, created, writeRow,
+  seed, derive, regionCountry, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, fail, info, checkToken,
+  created, writeRow,
 };

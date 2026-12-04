@@ -1,11 +1,16 @@
-// Coffees: the price must cover the cost, an ordered coffee is retired rather than deleted, and the
-// coffee's operations: retire (bound action), stockValue (bound function), reprice (on the set).
-const { seed, derive, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } = require("./lib");
+// Coffees: the price must cover the cost, the region lies in the origin, an ordered coffee is retired rather
+// than deleted, and the coffee's operations: retire (bound action), stockValue (bound function), reprice (on the set).
+const { seed, derive, regionCountry, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } =
+  require("./lib");
 
 function check(mock, row) {
   derive.coffee(row);
   const message = `Price must cover the cost per kg (${row.costPrice?.toFixed(2)} EUR)`;
   if (row.price < row.costPrice) fail(mock, 400, "PRICE_BELOW_COST", message, "price");
+  if (row.region_code && regionCountry.get(row.region_code) !== row.origin_code) {
+    const where = `${row.regionName ?? row.region_code} is not a region of ${row.originName ?? "the origin"}`;
+    fail(mock, 400, "REGION_NOT_IN_ORIGIN", where, "region_code");
+  }
 }
 
 module.exports = {

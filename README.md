@@ -73,6 +73,7 @@ An order says which of its actions are available (`Core.OperationAvailable`, fro
 | Set          | Rule                                                      | Refused with                |
 | ------------ | --------------------------------------------------------- | --------------------------- |
 | `Coffees`    | the price covers the cost per kg                          | 400 `PRICE_BELOW_COST`      |
+| `Coffees`    | the region lies in the origin country                     | 400 `REGION_NOT_IN_ORIGIN`  |
 | `Coffees`    | a coffee in an order is retired, not deleted              | 409 `COFFEE_ORDERED`        |
 | `Cafes`      | a café with orders is not deleted                         | 409 `CAFE_HAS_ORDERS`       |
 | `Orders`     | delivery is on or after the order date                    | 400 `DELIVERY_BEFORE_ORDER` |
