@@ -15,7 +15,7 @@
     "test": "node --test guard.test.mjs"
   },
   "dependencies": {
-    "@aooth/auth": "0.2.41",
+    "@aooth/auth": "0.2.48",
     "@sap-ux/fe-mockserver-core": "1.8.0"
   }
 }
