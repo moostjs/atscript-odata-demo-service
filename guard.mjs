@@ -107,13 +107,15 @@ const TYPES = new Map(
 );
 
 /** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`, and on a set with drafts also with
- *  the saved rows or the drafts named: `(ID eq 1 or ID eq 2) and IsActiveEntity eq true`. Every set here has one key
- *  besides IsActiveEntity. */
+ *  the saved rows or the drafts named: `(ID eq 1 or ID eq 2) and IsActiveEntity eq true`, also in parentheses, as
+ *  Atscript OData sends it: `(ID eq 1 and IsActiveEntity eq true)`. Every set here has one key besides
+ *  IsActiveEntity. */
 const keyListOf = ([key], draft) => {
   const term = String.raw`${key} eq (?:\d+|'[\w-]*')`;
   const list = `(?:${term}|\\((?:${term} or )*${term}\\))`;
   const which = "IsActiveEntity eq (?:true|false)";
-  return new RegExp(draft ? `^(?:${list}|${list} and ${which}|${which} and ${list})$` : `^${list}$`);
+  const named = `${list} and ${which}|${which} and ${list}`;
+  return new RegExp(draft ? `^(?:${list}|${named}|\\((?:${named})\\))$` : `^${list}$`);
 };
 
 /** The writes the Capabilities annotations take away from a set: the code lists are read-only. */

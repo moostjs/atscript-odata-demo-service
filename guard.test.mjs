@@ -369,10 +369,20 @@ test("reads the rows of a multi-row action by key without $top, up to 201 keys",
     assert.ok([res.data, ...(res.data.value ?? [])].every((row) => row.IsActiveEntity !== false), path);
   }
   // the saved rows or the drafts named with the keys, as a client of drafts reads a multi-row action's rows
-  for (const filter of ["(ID eq 1076 or ID eq 1078) and IsActiveEntity eq true", "IsActiveEntity eq true and ID eq 1076"]) {
+  // (Atscript OData puts the whole condition in parentheses when it reads an action's rows: Confirm, Ship, Cancel)
+  for (const filter of [
+    "(ID eq 1076 or ID eq 1078) and IsActiveEntity eq true",
+    "IsActiveEntity eq true and ID eq 1076",
+    "(ID eq 1076 and IsActiveEntity eq true)",
+    "((ID eq 1076 or ID eq 1078) and IsActiveEntity eq true)",
+  ]) {
     const { status, data } = await json("GET", `Orders?$filter=${q(filter)}&$select=ID`);
     assert.equal(status, 200, filter);
     assert.ok(data.value.length > 0, filter);
+  }
+  // parentheses around anything else than keys and IsActiveEntity still need $top
+  for (const filter of ["(ID eq 1076 and status_code eq 'N')", "(ID eq 1076 and IsActiveEntity eq true) or ID gt 0"]) {
+    assert.equal((await send("GET", R + `Orders?$filter=${q(filter)}&$select=ID`)).status, 400, filter);
   }
 });
 
