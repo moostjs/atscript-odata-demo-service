@@ -12,26 +12,26 @@ importers:
   .:
     dependencies:
       '@aooth/auth':
-        specifier: 0.2.49
-        version: 0.2.49
+        specifier: 0.2.50
+        version: 0.2.50
       '@sap-ux/fe-mockserver-core':
         specifier: 1.8.0
         version: 1.8.0
 
 packages:
 
-  '@aooth/auth@0.2.49':
-    resolution: {integrity: sha512-+umYAB/A4+8sLNCjZx3NjTQAfZr9UqdFTBS5xMA5008z/l5VlaAoXARn4by6PeFOFzEAR5wOimSb4WWtV4nm3Q==}
+  '@aooth/auth@0.2.50':
+    resolution: {integrity: sha512-KI5niX2BC6z4Tdh7kYD19LgL1ybFkPNIRePs2SonIU9XjD9eqG5xZ92TaVEesNt8QyAlkaZkR2PmVUerQVyvuw==}
     peerDependencies:
-      '@atscript/db': ^0.1.216
+      '@atscript/db': ^0.1.217
     peerDependenciesMeta:
       '@atscript/db':
         optional: true
 
-  '@aooth/user@0.2.49':
-    resolution: {integrity: sha512-T/4mbO75x0k0Synu3+B8Dkm7Y0GMkdN8ccw+kA+MVoxSicobXAgl7bmK/64NuVKBEYUv9aBOH4eynDNv+FoV0Q==}
+  '@aooth/user@0.2.50':
+    resolution: {integrity: sha512-M8kDuzt7AcjrPwaEEP2MkYNYbSyRv/qXmh7OR7QH6Xfv5IfuACJ4xyiHO1682inHhhq+ZTXnw0kjD+p3yLfKrQ==}
     peerDependencies:
-      '@atscript/db': ^0.1.216
+      '@atscript/db': ^0.1.217
     peerDependenciesMeta:
       '@atscript/db':
         optional: true
@@ -358,12 +358,12 @@ packages:
 
 snapshots:
 
-  '@aooth/auth@0.2.49':
+  '@aooth/auth@0.2.50':
     dependencies:
-      '@aooth/user': 0.2.49
+      '@aooth/user': 0.2.50
       jose: 6.2.18
 
-  '@aooth/user@0.2.49': {}
+  '@aooth/user@0.2.50': {}
 
   '@chevrotain/types@9.1.0': {}
 
