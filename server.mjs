@@ -34,6 +34,7 @@ console.log = console.info = lineLogger(process.stdout);
 
 const require = createRequire(import.meta.url);
 const FEMockserver = require("@sap-ux/fe-mockserver-core").default;
+const ODataRequest = require("@sap-ux/fe-mockserver-core/dist/request/odataRequest.js").default;
 const FileSystemLoader = require("@sap-ux/fe-mockserver-core/dist/plugins/fileSystemLoader.js").default;
 
 /** The mock's file loader, but it loads each handler file once. The mock's own loads the file afresh at
@@ -69,6 +70,14 @@ const service = mock.getServiceRegistry().getService(ROOT);
 // keeps each miss in `diagnostics`, which nothing reads or clears, not even a reset: one read of the Sold
 // column adds 3.6 MB that stay. The misses are dropped.
 service.getMetadata().metadata.diagnostics.push = () => 0;
+// The mock reads the related rows a $filter names (`order/status_code`) only outside parentheses; inside, the path
+// has no value: `(order/status_code ne 'X') and coffee_ID eq 1` would take the cancelled orders too. Here it looks
+// into the parentheses as well, at every level. (1.8.1 has the same fault.)
+const { addExpandForFilters } = ODataRequest;
+ODataRequest.addExpandForFilters = (expand, filter) => {
+  addExpandForFilters(expand, filter);
+  for (const inner of filter?.expressions ?? []) if (inner.expressions) ODataRequest.addExpandForFilters(expand, inner);
+};
 const landing = readFileSync(file("landing.html"), "utf8").replaceAll("{{RESET_MINUTES}}", String(RESET_MINUTES));
 
 /** A refusal of the guard's, as SAP CAP writes an error: the message, its code (the status, unless SAP CAP names

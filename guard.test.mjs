@@ -461,6 +461,17 @@ test("reads a row by key, an order with its items and the Sold column's or-chain
   assert.ok(sold.data.value.length > 0);
 });
 
+test("filters by a related row inside parentheses, in $filter and in $apply", async () => {
+  const count = async (filter) => Number((await send("GET", R + `OrderItems/$count?$filter=${q(filter)}`)).text);
+  const [all, cancelled, german] = [await count("ID gt 0"), await count("order/status_code eq 'X'"), await count("order/country_code eq 'DE'")];
+  assert.ok(cancelled > 0 && german > 0 && cancelled + german < all);
+  // as Atscript OData sends them: the condition guarded by the related row's presence, with the saved rows named
+  assert.equal(await count("(order ne null and order/status_code ne 'X') and IsActiveEntity eq true"), all - cancelled);
+  assert.equal(await count("((order ne null and order/country_code eq 'DE') and IsActiveEntity eq true)"), german);
+  const apply = `filter(((order ne null and order/status_code ne 'X') and IsActiveEntity eq true))/aggregate($count as n)`;
+  assert.equal((await json("GET", `OrderItems?$apply=${q(apply)}`)).data.value[0].n, all - cancelled);
+});
+
 test("answers the overview's three $apply reads", async () => {
   for (const path of OVERVIEW) {
     const { status, data } = await json("GET", path);
