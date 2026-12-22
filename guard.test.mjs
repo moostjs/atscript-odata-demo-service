@@ -360,6 +360,7 @@ test("reads the rows of a multi-row action by key without $top, up to 201 keys",
   assert.equal((await json("GET", "Orders?$filter=ID%20eq%201076&$select=ID,canShip")).status, 200);
   assert.equal((await send("GET", R + `Orders?$filter=${keys(201)}&$select=ID`)).status, 200);
   assert.equal((await send("GET", R + `Orders?$filter=${keys(202)}&$select=ID`)).status, 400);
+  assert.equal((await send("GET", R + `Orders?$filter=${keys(202)}+and+IsActiveEntity+eq+true&$select=ID`)).status, 400);
   assert.equal((await send("GET", R + "Orders(ID=1091,IsActiveEntity=true)/items?$top=20")).status, 200); // a list
   assert.equal((await send("GET", R + "OrderItems(ID=1,IsActiveEntity=true)/order")).status, 200); // one row
   // a row of a set with drafts by its key alone is its saved row, as SAP CAP reads it
@@ -375,13 +376,33 @@ test("reads the rows of a multi-row action by key without $top, up to 201 keys",
     "IsActiveEntity eq true and ID eq 1076",
     "(ID eq 1076 and IsActiveEntity eq true)",
     "((ID eq 1076 or ID eq 1078) and IsActiveEntity eq true)",
+    // further conditions, as a server adds them for the rows its user may see
+    "ID eq 1094 and country_code eq 'DE'",
+    "((ID eq 1094 and country_code eq 'DE') and IsActiveEntity eq true)",
+    "(((ID eq 1078 or ID eq 1076) and country_code eq 'DE') and IsActiveEntity eq true)",
+    "ID eq 1094 and (status_code eq 'N' or status_code eq 'C')",
+    "(ID eq 1094) and not (country_code eq 'FR')",
   ]) {
     const { status, data } = await json("GET", `Orders?$filter=${q(filter)}&$select=ID`);
     assert.equal(status, 200, filter);
     assert.ok(data.value.length > 0, filter);
   }
-  // parentheses around anything else than keys and IsActiveEntity still need $top
-  for (const filter of ["(ID eq 1076 and status_code eq 'N')", "(ID eq 1076 and IsActiveEntity eq true) or ID gt 0"]) {
+  // what widens the list still needs $top: an `or` beside the keys, a `not` around them, keys named in a text only
+  for (const filter of [
+    "(ID eq 1076 and IsActiveEntity eq true) or ID gt 0",
+    "ID eq 1076 and status_code eq 'N' or ID gt 0",
+    "ID gt 0 or ID eq 1076 and status_code eq 'N'",
+    "(ID eq 1076 and status_code eq 'N') or (ID gt 0 and status_code eq 'N')",
+    "((ID eq 1076 or ID gt 0) and IsActiveEntity eq true)",
+    "(status_code eq 'N' or ID eq 1076) and IsActiveEntity eq true",
+    "status_code eq 'N'\tor\tID gt 0 and ID eq 1076",
+    "status_code eq 'N' or(ID gt 0) and ID eq 1076",
+    "not (ID eq 1076 and status_code eq 'N')",
+    "not (ID eq 1076) and IsActiveEntity eq true",
+    "note ne 'x) and ID eq 1076 and (y' and IsActiveEntity eq true",
+    "note ne 'it''s and ID eq 1076 and x' and IsActiveEntity eq true",
+    "ID ne 1076 and IsActiveEntity eq true",
+  ]) {
     assert.equal((await send("GET", R + `Orders?$filter=${q(filter)}&$select=ID`)).status, 400, filter);
   }
 });

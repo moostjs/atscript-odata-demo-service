@@ -106,16 +106,11 @@ const TYPES = new Map(
   }),
 );
 
-/** A $filter that only lists rows by key, `ID eq 1` or `(ID eq 1 or ID eq 2)`, and on a set with drafts also with
- *  the saved rows or the drafts named: `(ID eq 1 or ID eq 2) and IsActiveEntity eq true`, also in parentheses, as
- *  Atscript OData sends it: `(ID eq 1 and IsActiveEntity eq true)`. Every set here has one key besides
+/** A list of keys in a $filter: `ID eq 1` or `(ID eq 1 or ID eq 2)`. Every set here has one key besides
  *  IsActiveEntity. */
-const keyListOf = ([key], draft) => {
+const keyListOf = ([key]) => {
   const term = String.raw`${key} eq (?:\d+|'[\w-]*')`;
-  const list = `(?:${term}|\\((?:${term} or )*${term}\\))`;
-  const which = "IsActiveEntity eq (?:true|false)";
-  const named = `${list} and ${which}|${which} and ${list}`;
-  return new RegExp(draft ? `^(?:${list}|${named}|\\((?:${named})\\))$` : `^${list}$`);
+  return new RegExp(`^(?:${term}|\\((?:${term} or )*${term}\\))$`);
 };
 
 /** The writes the Capabilities annotations take away from a set: the code lists are read-only. */
@@ -137,7 +132,7 @@ const SETS = new Map(
         navs,
         bindings: new Map(each(/<NavigationPropertyBinding Path="(\w+)" Target="(\w+)"/g, xml).map(([, nav, set]) => [nav, set])),
         draft,
-        keyList: keyListOf(keys, draft),
+        keyList: keyListOf(keys),
         refuses: Object.keys(RESTRICTIONS).filter((method) => xml.includes(`"${RESTRICTIONS[method]}" Bool="false"`)),
         apply: xml.includes("Aggregation.ApplySupported"),
       },
@@ -357,8 +352,25 @@ function checkSearch(options) {
   if (search.split(/\s+/).filter(Boolean).length > CAPS.terms) refuse(400, `$search has at most ${CAPS.terms} words`);
 }
 
-/** Whether a $filter names its rows by their keys, at most CAPS.top of them. */
-const listsKeys = (set, filter = "") => set.keyList.test(filter) && filter.split(" or ").length <= CAPS.top;
+/** The conditions a $filter joins with `and`, in its parentheses too: each only narrows the rows. A text with an `or`
+ *  beside them stays whole, as does a `not (…)`. */
+function conditionsOf(text) {
+  const parts = [""];
+  let depth = 0;
+  let closed = 0; // how often the outermost parentheses close
+  for (const token of text.match(/'(?:[^']|'')*'|\w+|[^]/g) ?? []) {
+    if (depth === 0 && /^or$/i.test(token)) return [text];
+    if (depth === 0 && token === "and") parts.push("");
+    else parts[parts.length - 1] += token;
+    if (token === "(") depth++;
+    if (token === ")" && --depth === 0) closed++;
+  }
+  if (parts.length > 1) return parts.flatMap((part) => conditionsOf(part.trim()));
+  return closed === 1 && /^\([^]*\)$/.test(text) ? [text, ...conditionsOf(text.slice(1, -1))] : [text];
+}
+
+/** Whether a $filter names its rows by their keys, at most CAPS.top of them; further conditions only narrow them. */
+const listsKeys = (set, filter = "") => conditionsOf(filter).some((part) => set.keyList.test(part) && part.split(" or ").length <= CAPS.top);
 
 /** How many navigations a request's expressions name. */
 const navigationsIn = (options) => (expressionsIn(options).match(NAV) ?? []).length;
@@ -389,7 +401,8 @@ export function check(method, target, headers) {
   const navs = navigationsIn(options);
   if (navs > CAPS.navs) refuse(400, `At most ${CAPS.navs} navigations per request`);
   // A list names how many rows it reads: else the mock answers with the whole set, up to 1,000 order
-  // items. The one list the apps read without $top names its rows by key (a multi-row action's rows).
+  // items. The one list the apps read without $top names its rows by key (a multi-row action's rows, of those the
+  // user may see).
   if (method === "GET" && collection && !options.has("$top") && !options.has("$apply")) {
     if (!(route.rows && listsKeys(set, options.get("$filter")))) refuse(400, "A list takes $top or a $filter of keys");
   }
