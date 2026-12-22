@@ -444,6 +444,14 @@ test("searches without regard to case or accents", async () => {
   assert.equal((await json("GET", "Orders?$top=1&$count=true&$search=%22alpenblick%22")).data.value.length, 1);
 });
 
+test("refuses an item's price below 0, on its field", async () => {
+  assert.equal((await editOrder(1095)).status, 201);
+  const { data } = await json("POST", `${draftOf(1095)}/items`, { coffee_ID: 3, quantityKg: 1, unitPrice: -5 });
+  const refused = await json("POST", `${draftOf(1095)}/Roastery.draftActivate`, {}, ANY);
+  assert.deepEqual([refused.data.error.code, refused.data.error.target], ["NEGATIVE_PRICE", `in/items(ID=${data.ID},IsActiveEntity=false)/unitPrice`]);
+  assert.equal((await send("DELETE", R + draftOf(1095), { headers: ANY })).status, 204);
+});
+
 test("reads a row by key, an order with its items and the Sold column's or-chain", async () => {
   assert.equal((await json("GET", "Coffees(3)?$select=ID,name")).data.ID, 3);
   assert.equal((await json("GET", "Coffees(ID=3)")).data.ID, 3); // the form the clients send

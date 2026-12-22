@@ -69,6 +69,7 @@ async function saveErrors(mock, draft, items, saved, req) {
     else if (item.quantityKg > coffee.stockKg) {
       error("NOT_IN_STOCK", `Only ${coffee.stockKg} kg of ${coffee.name} in stock`, at("quantityKg"));
     }
+    if (item.unitPrice < 0) error("NEGATIVE_PRICE", "The price can't be below 0", at("unitPrice"));
   }
   return errors;
 }

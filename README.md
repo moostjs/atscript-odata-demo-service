@@ -88,6 +88,7 @@ it is about as its `target`:
 | `Orders`     | a shipped, delivered or cancelled order no longer changes | 400 `ORDER_CLOSED`          |
 | `Orders`     | an order is cancelled, not deleted                        | 405 `NOT_DELETABLE`         |
 | `OrderItems` | no more kg than the stock holds                           | 400 `NOT_IN_STOCK`          |
+| `OrderItems` | the price is not below 0                                  | 400 `NEGATIVE_PRICE`        |
 | `OrderItems` | at most 20 items to an order                              | 400 `ORDER_FULL`            |
 | `OrderItems` | items change only while their order is new                | 400 `ORDER_LOCKED`          |
 
