@@ -50,8 +50,9 @@ module.exports = {
       }
       case "stockValue": {
         const coffee = await existing(this, "Coffees", keys, req);
-        // A primitive result goes back as { value }: the mock spreads whatever it gets.
-        return { value: round2(coffee.stockKg * coffee.costPrice) };
+        const value = round2(coffee.stockKg * coffee.costPrice);
+        info(req, "STOCK_VALUE", `${coffee.stockKg} kg of ${coffee.name} in stock, ${value.toFixed(2)} EUR at cost`);
+        return { value }; // a primitive result goes back as { value }: the mock spreads whatever it gets
       }
       case "reprice": {
         const percent = Number(data.percent);
