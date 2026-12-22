@@ -8,7 +8,7 @@
 // order: confirm, ship (the beans leave the stock) and cancel.
 const {
   seed, derive, status, now, totalOf, rowOf, itemsOf, existing, odataError, fail, info, checkToken, requireToken,
-  created, writeRow, deletes, draftStore, draftPath, tidy, keepMessages, dropMessages, draftSet,
+  created, writeRow, deletes, draftStore, draftPath, tidy, keepMessages, dropMessages, draftSet, search,
 } = require("./lib");
 const { checkInput, missingIn, mandatory } = require("./input");
 
@@ -109,6 +109,8 @@ async function activate(mock, keys, req) {
 
 module.exports = {
   getInitialDataSet: () => seed().Orders,
+
+  ...search,
 
   // a saved order's actions follow its status; a draft's are off
   ...draftStore((row) => Object.assign(row, status(row.status_code, row.IsActiveEntity))),

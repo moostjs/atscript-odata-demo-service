@@ -433,6 +433,17 @@ test("searches as the apps do: a quoted word, or a phrase of up to 10 words", as
   assert.equal((await send("GET", R + `Coffees?$top=1&$search=${q(`"${Array(10).fill("a").join(" ")}"`)}`)).status, 200);
 });
 
+test("searches without regard to case or accents", async () => {
+  const found = async (path) => (await json("GET", path)).data.value.map((row) => row.name);
+  const geishas = await found("Coffees?$top=40&$search=%22Geisha%22");
+  assert.ok(geishas.length > 0);
+  assert.deepEqual(await found("Coffees?$top=40&$search=%22geisha%22"), geishas);
+  assert.ok((await found("Coffees?$top=40&$search=%22narino%22")).some((name) => name.includes("Nariño")));
+  assert.deepEqual(await found("Regions?$top=40&$search=%22narino%22"), ["Nariño"]);
+  assert.ok((await found("Cafes?$top=40&$search=%22ALPENBLICK%22")).length > 0);
+  assert.equal((await json("GET", "Orders?$top=1&$count=true&$search=%22alpenblick%22")).data.value.length, 1);
+});
+
 test("reads a row by key, an order with its items and the Sold column's or-chain", async () => {
   assert.equal((await json("GET", "Coffees(3)?$select=ID,name")).data.ID, 3);
   assert.equal((await json("GET", "Coffees(ID=3)")).data.ID, 3); // the form the clients send

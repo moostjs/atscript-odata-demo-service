@@ -206,6 +206,11 @@ async function writeRow(mock, name, keys, patch, req) {
   return row;
 }
 
+/** `$search` in a set, for its handler file: upper and lower case are alike, and so are a letter with an accent and one
+ *  without (`narino` finds Nariño). The mock's own search tells them apart. */
+const plain = (value) => String(value ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const search = { checkSearchQuery: (value, query) => plain(value).includes(plain(query)) };
+
 // ── Drafts ─────────────────────────────────────────────────────────────────────────────────────
 //
 // fe-mockserver runs the drafts of Orders and OrderItems itself (its DraftMockEntitySet, for Common.DraftRoot and
@@ -313,4 +318,5 @@ function draftSet(mock, name) {
 module.exports = {
   seed, derive, regionCountry, status, now, round2, totalOf, rowOf, rowsOf, itemsOf, existing, odataError, fail, info,
   checkToken, requireToken, created, writeRow, deletes, draftStore, tidy, draftPath, keepMessages, dropMessages, draftSet,
+  search,
 };

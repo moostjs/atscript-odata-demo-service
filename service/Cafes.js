@@ -1,9 +1,11 @@
 // Cafés: the country's name on save, and a café with orders cannot be deleted.
-const { seed, derive, rowOf, rowsOf, fail, checkToken, created } = require("./lib");
+const { seed, derive, rowOf, rowsOf, fail, checkToken, created, search } = require("./lib");
 const { checkInput } = require("./input");
 
 module.exports = {
   getInitialDataSet: () => seed().Cafes,
+
+  ...search,
 
   async onBeforeAddEntry(_keys, row, req) {
     created(row, req);

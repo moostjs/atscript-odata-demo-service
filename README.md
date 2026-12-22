@@ -49,7 +49,8 @@ accepted on every read and ignored, as an SAP system falls back to its default l
 | `Orders`     |        96 | a café's order: order and delivery dates, status, total, note; has drafts          | `items`, `cafe`   |
 | `OrderItems` |       269 | kg of a coffee in an order, its unit price and amount; drafted with its order      | `order`, `coffee` |
 
-`Coffees`, `Orders` and `OrderItems` also take `$apply` (`groupby`, `aggregate`, `filter`).
+Coffees, cafés, orders and regions take `$search`, which reads their texts and ignores case and accents: `narino` finds
+Nariño. `Coffees`, `Orders` and `OrderItems` also take `$apply` (`groupby`, `aggregate`, `filter`).
 
 | Code list (read-only) | Rows | Value help of                                      |
 | --------------------- | ---: | -------------------------------------------------- |

@@ -1,6 +1,6 @@
 // Coffees: the price must cover the cost, the region lies in the origin, an ordered coffee is retired rather
 // than deleted, and the coffee's operations: retire (bound action), stockValue (bound function), reprice (on the set).
-const { seed, derive, regionCountry, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow } =
+const { seed, derive, regionCountry, round2, rowOf, rowsOf, existing, fail, info, checkToken, created, writeRow, search } =
   require("./lib");
 const { checkInput } = require("./input");
 
@@ -16,6 +16,8 @@ function check(mock, row) {
 
 module.exports = {
   getInitialDataSet: () => seed().Coffees,
+
+  ...search,
 
   async onBeforeAddEntry(_keys, row, req) {
     created(row, req);
