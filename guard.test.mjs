@@ -17,7 +17,7 @@ import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
 import { CAPS, RATE_STORE, RATES, ROWS, batchRequests } from "./guard.mjs";
 import { LOG, lineLogger } from "./log.mjs";
-import { addressList, clientOf, visitorOf } from "./visitor.mjs";
+import { addressList, clientOf } from "./visitor.mjs";
 
 const TOKEN = "test-token";
 const MEMORY_PROBE = 'data:text/javascript,process.on("message",()=>{gc();gc();process.send(process.memoryUsage().heapUsed)})';
@@ -1069,11 +1069,14 @@ test("creates a row, and refuses one beyond its set's cap with 507", async () =>
   assert.equal((await batch(batchBody([[["POST", "Cafes", JSON.stringify({ name: "Also one too many" })]]]))).status, 507);
 });
 
+/** The client a request straight from `ip` counts against. */
+const counted = (ip) => clientOf(ip, undefined, addressList());
+
 test("counts an IPv6 visitor by its /64, an IPv4 one by its address", async () => {
-  assert.equal(visitorOf("203.0.113.7"), "203.0.113.7");
-  assert.equal(visitorOf("::ffff:203.0.113.7"), "203.0.113.7");
-  assert.equal(visitorOf("2001:db8:1:2::7"), "2001:db8:1:2::/64");
-  assert.equal(visitorOf("2001:0DB8:0001:0002:00ab:cd:ef:1"), "2001:db8:1:2::/64");
+  assert.equal(counted("203.0.113.7"), "203.0.113.7");
+  assert.equal(counted("::ffff:203.0.113.7"), "203.0.113.7");
+  assert.equal(counted("2001:db8:1:2::7"), "2001:db8:1:2::/64");
+  assert.equal(counted("2001:0DB8:0001:0002:00ab:cd:ef:1"), "2001:db8:1:2::/64");
   // the burst cap is 20 a second: 20 requests from one address of a /64, then the 21st from another
   await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000))); // at the start of a second
   const from = (ip) => send("GET", R + "Currencies?$top=1", {}, ip);
@@ -1086,12 +1089,12 @@ test("counts an IPv6 visitor by its /64, an IPv4 one by its address", async () =
 });
 
 test("counts an IPv6 visitor alike however its address is spelled", () => {
-  assert.equal(visitorOf("1::2:3:4:5:1.2.3.4"), "1:0:2:3::/64"); // an IPv4 tail is two groups
-  assert.equal(visitorOf("1:0:2:3:4:5:102:304"), "1:0:2:3::/64");
-  assert.equal(visitorOf("2001:DB8:0:0:0::1"), "2001:db8:0:0::/64");
-  assert.equal(visitorOf("fe80::1%eth0"), "fe80:0:0:0::/64");
-  assert.equal(visitorOf("::FFFF:203.0.113.7"), "203.0.113.7");
-  assert.equal(visitorOf("::ffff:cb00:7107"), "203.0.113.7"); // the same IPv4-mapped address, in hex
+  assert.equal(counted("1::2:3:4:5:1.2.3.4"), "1:0:2:3::/64"); // an IPv4 tail is two groups
+  assert.equal(counted("1:0:2:3:4:5:102:304"), "1:0:2:3::/64");
+  assert.equal(counted("2001:DB8:0:0:0::1"), "2001:db8:0:0::/64");
+  assert.equal(counted("fe80::1%eth0"), "fe80:0:0:0::/64");
+  assert.equal(counted("::FFFF:203.0.113.7"), "203.0.113.7");
+  assert.equal(counted("::ffff:cb00:7107"), "203.0.113.7"); // the same IPv4-mapped address, in hex
 });
 
 test("counts a client's own requests by its address, unless TRUSTED_CLIENTS lists it", async () => {
@@ -1147,7 +1150,7 @@ test("counts a request against the visitor a loopback or trusted peer names, els
     ["127.0.0.1", "198.51.100.7", "198.51.100.7"],
     ["127.0.0.1", "192.0.2.1, 198.51.100.7", "198.51.100.7"], // the right-most entry, the one the proxy adds
     ["::ffff:127.0.0.1", "198.51.100.7", "198.51.100.7"],
-    ["::1", undefined, visitorOf("::1")],
+    ["::1", undefined, "0:0:0:0::/64"],
     ["::1", "2001:db8:1:2::7", "2001:db8:1:2::/64"],
     ["10.0.0.5", undefined, undefined], // a trusted client's own request
     ["10.0.0.5", "198.51.100.7", "198.51.100.7"],
@@ -1216,7 +1219,7 @@ test("keeps the shared write budget while fresh /64s fill the rate limiter's sto
   for (let i = 0; i < all; i++) assert.ok((await spend("all-writes", "all")).allowed);
   assert.equal((await spend("all-writes", "all")).allowed, false);
   for (let i = 0; i < RATE_STORE.maxEntries; i++) {
-    await spend("writes", visitorOf(`2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`));
+    await spend("writes", counted(`2001:db8:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}::1`));
   }
   assert.equal((await spend("all-writes", "all")).allowed, false); // still spent, not evicted and so reset
 });
