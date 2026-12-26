@@ -501,6 +501,118 @@ test("answers the overview's three $apply reads", async () => {
   }
 });
 
+const seedOf = (name) => JSON.parse(readFileSync(new URL(`service/seed/${name}.json`, import.meta.url), "utf8"));
+/** The rows a set's $apply answers. */
+const applied = async (set, apply) => {
+  const { status, data, text } = await json("GET", `${set}?$apply=${q(apply)}`);
+  assert.equal(status, 200, `${apply}: ${text}`);
+  return data.value;
+};
+const countOf = async (set, filter) => Number((await send("GET", R + `${set}/$count?$filter=${q(filter)}`)).text);
+/** What `use` does while there are two more coffees, without a score and a region. */
+async function withTwoUnscored(use) {
+  const added = [await newCoffee(), await newCoffee()];
+  try {
+    await use(added.map(({ coffee }) => coffee.ID));
+  } finally {
+    for (const { path, etag } of added) assert.equal((await json("DELETE", path, undefined, etag)).status, 204);
+  }
+}
+
+test("counts distinct values and takes min and max of dates and texts in $apply", async () => {
+  await send("POST", `${R}$metadata/reload`, { headers: { "x-reset-token": TOKEN } }); // the seed's own rows
+  const [orders, cafes] = [seedOf("orders"), new Map(seedOf("cafes").map((cafe) => [cafe.ID, cafe]))];
+  const stored = (await json("GET", `Orders(ID=${orders[0].ID},IsActiveEntity=true)`)).data.orderDate;
+  const days = Date.parse(stored) - Date.parse(orders[0].orderDate); // the service moves the seed's dates to today
+  const moved = (date) => new Date(Date.parse(date) + days).toISOString().slice(0, 10);
+  const expected = Object.entries(Object.groupBy(orders, (order) => cafes.get(order.cafe_ID).country_code)).map(([country_code, own]) => {
+    const dates = own.map((order) => moved(order.orderDate)).sort();
+    const names = own.map((order) => cafes.get(order.cafe_ID).name).sort();
+    return { country_code, cafes: new Set(names).size, first: dates[0], last: dates.at(-1), nameA: names[0], nameZ: names.at(-1) };
+  });
+  const methods =
+    "cafe_ID with countdistinct as cafes,orderDate with min as first,orderDate with max as last,cafeName with min as nameA,cafeName with max as nameZ";
+  const byCountry = (rows) => rows.sort((a, b) => (a.country_code < b.country_code ? -1 : 1));
+  assert.deepEqual(byCountry(await applied("Orders", `groupby((country_code),aggregate(${methods}))`)), byCountry(expected));
+  const [all] = await applied("Orders", "aggregate(cafe_ID with countdistinct as n)");
+  assert.equal(all.n, new Set(orders.map((order) => order.cafe_ID)).size);
+});
+
+test("leaves empty values out of min, max, average, sum and countdistinct in $apply", async () => {
+  const methods = "score with min as low,score with max as high,score with average as mean,score with sum as added,score with countdistinct as kinds";
+  await withTwoUnscored(async () => {
+    const scores = seedOf("coffees").map((coffee) => coffee.score);
+    const sum = scores.reduce((a, b) => a + b);
+    const [{ mean, added, ...others }] = await applied("Coffees", `aggregate(${methods},$count as n)`);
+    assert.deepEqual(others, {
+      low: Math.min(...scores),
+      high: Math.max(...scores),
+      kinds: new Set(scores).size,
+      n: scores.length + 2,
+    });
+    assert.ok(Math.abs(added - sum) < 1e-6 && Math.abs(mean - sum / scores.length) < 1e-6);
+    // no value at all: nothing to add up or compare, and 0 to count; the same for no rows
+    const nothing = { low: null, high: null, mean: null, added: null, kinds: 0 };
+    assert.deepEqual(await applied("Coffees", `filter(score eq null)/aggregate(${methods},$count as n)`), [{ ...nothing, n: 2 }]);
+    assert.deepEqual(await applied("Coffees", `filter(ID eq 0)/aggregate(${methods},$count as n)`), [{ ...nothing, n: 0 }]);
+  });
+});
+
+test("groups by a field of a related row in $apply", async () => {
+  const [orders, items] = [new Map(seedOf("orders").map((order) => [order.ID, order])), seedOf("items")];
+  const expected = Object.entries(Object.groupBy(items, (item) => orders.get(item.order_ID).cafe_ID)).map(([id, own]) => [Number(id), own.length]);
+  const rows = await applied("OrderItems", "filter(IsActiveEntity eq true)/groupby((order/cafe_ID),aggregate($count as n))");
+  assert.deepEqual(new Map(rows.map((row) => [row.order.cafe_ID, row.n])), new Map(expected));
+});
+
+test("finds empty values with eq null and ne null, in $filter and in $apply, also with not", async () => {
+  await withTwoUnscored(async () => {
+    const all = seedOf("coffees").length + 2;
+    const washed = seedOf("coffees").filter((coffee) => coffee.process_code === "W").length; // the two are washed too
+    const cases = {
+      "score eq null": 2, // a number
+      "score ne null": all - 2,
+      "region_code eq null": 2, // a text
+      "region_code ne null": all - 2,
+      "active eq null": 0, // true or false
+      "active ne null": all,
+      "modifiedAt eq null": 0, // a date and time
+      "region_code eq 'null'": 0,
+      "not (score eq null)": all - 2,
+      "not (score ne null)": 2,
+      "not (score eq null) and process_code eq 'W'": washed,
+      "process_code eq 'W' and not (score ne null or region_code ne null)": 2,
+      "(score eq null or process_code eq 'W')": washed + 2,
+    };
+    for (const [filter, count] of Object.entries(cases)) {
+      assert.equal(await countOf("Coffees", filter), count, filter);
+      assert.deepEqual(await applied("Coffees", `filter(${filter})/aggregate($count as n)`), [{ n: count }], filter);
+    }
+  });
+  // a related row: every item has its order
+  const items = seedOf("items").length;
+  assert.deepEqual([await countOf("OrderItems", "order eq null"), await countOf("OrderItems", "order ne null")], [0, items]);
+});
+
+test("sorts empty values first in asc and last in desc", async () => {
+  await withTwoUnscored(async (unscored) => {
+    const sorted = async (order) => (await json("GET", `Coffees?$top=40&$select=ID,score&$orderby=${q(order)}`)).data.value;
+    const scores = seedOf("coffees").map((coffee) => coffee.score).sort((a, b) => a - b);
+    const [asc, desc] = [await sorted("score,ID desc"), await sorted("score desc,ID")];
+    assert.deepEqual(asc.map((row) => row.score), [null, null, ...scores]);
+    assert.deepEqual(desc.map((row) => row.score), [...scores.reverse(), null, null]);
+    // two empty values are equal: the next field decides
+    assert.deepEqual([asc.slice(0, 2), desc.slice(-2)].map((rows) => rows.map((row) => row.ID)), [unscored.toReversed(), unscored]);
+  });
+});
+
+test("keeps a path that $apply groups by off the prototype all objects share", async () => {
+  await applied("Orders", "groupby((__proto__/email),aggregate($count as n))");
+  const { data } = await json("POST", "Cafes", { name: "Prototype Test", country_code: "DE" });
+  assert.equal(data.email, null); // with `email` on every object it would count as sent
+  assert.equal((await json("DELETE", `Cafes(${data.ID})`, undefined, { "If-Match": data["@odata.etag"] })).status, 204);
+});
+
 test("answers a $batch of 4 GET parts", async () => {
   const res = await batch(batchBody([...OVERVIEW, "bestsellers(weeks=12,count=5)"].map((path) => ["GET", path])));
   assert.equal(res.status, 200, res.text.slice(0, 300));

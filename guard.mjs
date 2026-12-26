@@ -157,7 +157,7 @@ const IMPORTS = new Map(
     OPERATIONS.find((one) => one.name === op && !one.binding),
   ]),
 );
-const NAVS = new Set(each(/<NavigationProperty Name="(\w+)"/g).map(([, name]) => name));
+export const NAVS = new Set(each(/<NavigationProperty Name="(\w+)"/g).map(([, name]) => name));
 const NAV_NAMES = [...NAVS].join("|");
 
 // ── Paths ──────────────────────────────────────────────────────────────────────────────────────

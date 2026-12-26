@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { RateLimiter, RateLimitStoreMemory } from "@aooth/auth";
 
-import { BODYLESS, CAPS, RATE_STORE, RATES, ROOT, ROWS, Refusal, check, checkBody } from "./guard.mjs";
+import { BODYLESS, CAPS, NAVS, RATE_STORE, RATES, ROOT, ROWS, Refusal, check, checkBody } from "./guard.mjs";
 import { lineLogger } from "./log.mjs";
 import { addressList, clientOf } from "./visitor.mjs";
 
@@ -36,6 +36,10 @@ const require = createRequire(import.meta.url);
 const FEMockserver = require("@sap-ux/fe-mockserver-core").default;
 const ODataRequest = require("@sap-ux/fe-mockserver-core/dist/request/odataRequest.js").default;
 const FileSystemLoader = require("@sap-ux/fe-mockserver-core/dist/plugins/fileSystemLoader.js").default;
+const { FileBasedMockData } = require("@sap-ux/fe-mockserver-core/dist/mockdata/fileBasedMockData.js");
+const applyParser = require("@sap-ux/fe-mockserver-core/dist/request/applyParser.js");
+const { IN_OPERATOR, NOT_OPERATOR } = require("@sap-ux/fe-mockserver-core/dist/request/commonTokens.js");
+const { getData, setData } = require("@sap-ux/fe-mockserver-core/dist/data/common.js");
 
 /** The mock's file loader, but it loads each handler file once. The mock's own loads the file afresh at
  *  every reset and at every call of an unbound operation (EntityContainer.js), and Node keeps every copy. */
@@ -76,8 +80,60 @@ service.getMetadata().metadata.diagnostics.push = () => 0;
 const { addExpandForFilters } = ODataRequest;
 ODataRequest.addExpandForFilters = (expand, filter) => {
   addExpandForFilters(expand, filter);
-  for (const inner of filter?.expressions ?? []) if (inner.expressions) ODataRequest.addExpandForFilters(expand, inner);
+  for (const inner of filter?.expressions ?? []) {
+    if (inner.expressions) ODataRequest.addExpandForFilters(expand, inner);
+    // `order eq null` needs the related row too: the path `order/` reads it
+    if (inner.literal === "null" && NAVS.has(inner.identifier)) {
+      addExpandForFilters(expand, { expressions: [{ identifier: `${inner.identifier}/` }] });
+    }
+  }
 };
+// The mock compares an empty value with the text "null", so `eq null` finds no row and `ne null` finds them all.
+const { checkFilterValue } = FileBasedMockData.prototype;
+FileBasedMockData.prototype.checkFilterValue = function (type, value, literal, operator, request) {
+  if (literal !== "null") return checkFilterValue.call(this, type, value, literal, operator, request);
+  return operator === "eq" ? value == null : operator === "ne" && value != null;
+};
+// The mock knows `not` and `in` in $filter, but not in the filter() of $apply: its lexer there lacks the two words.
+const { SearchLexer } = applyParser;
+applyParser.SearchLexer = new SearchLexer.constructor([NOT_OPERATOR, IN_OPERATOR, ...SearchLexer.lexerDefinition], {
+  positionTracking: "onlyStart",
+});
+// The mock adds up for `countdistinct`, knows only numbers in `min` and `max`, and takes an empty value for a 0.
+function aggregate({ operator, sourceProperty }, rows) {
+  if (sourceProperty === "count") return rows.length;
+  const values = rows.map((row) => getData(row, sourceProperty)).filter((value) => value != null);
+  if (operator === "countdistinct") return new Set(values).size;
+  if (!values.length) return null;
+  if (operator === "min") return values.reduce((a, b) => (b < a ? b : a));
+  if (operator === "max") return values.reduce((a, b) => (b > a ? b : a));
+  const sum = values.reduce((a, b) => a + b);
+  return operator === "average" ? sum / values.length : sum;
+}
+service._applyGroupBy = async (data, { groupBy, subTransformations }) => {
+  const groups = new Map(groupBy.length ? [] : [["[]", []]]); // without groupby one row, also of no rows
+  for (const row of data) {
+    const key = JSON.stringify(groupBy.map((name) => getData(row, name) ?? null));
+    if (!groups.get(key)?.push(row)) groups.set(key, [row]);
+  }
+  return [...groups.values()].map((rows) => {
+    const out = Object.create(null); // so that `groupby((__proto__/x))` writes to this row, not to every object
+    for (const name of groupBy) setData(out, name, getData(rows[0], name));
+    for (const each of subTransformations[0]?.aggregateDef ?? []) out[each.name] = aggregate(each, rows);
+    return out;
+  });
+};
+// The mock sorts empty values first in `desc` too; OData sorts them before all others in `asc`, after them in `desc`.
+service._applyOrderBy = (data, orderBy) =>
+  data.sort((a, b) => {
+    for (const { name, direction } of orderBy) {
+      const [x, y] = [getData(a, name) ?? null, getData(b, name) ?? null];
+      if (x === y) continue;
+      const before = x === null || (y !== null && x < y);
+      return before === (direction === "asc") ? -1 : 1;
+    }
+    return 0;
+  });
 const landing = readFileSync(file("landing.html"), "utf8").replaceAll("{{RESET_MINUTES}}", String(RESET_MINUTES));
 
 /** A refusal of the guard's, as SAP CAP writes an error: the message, its code (the status, unless SAP CAP names
