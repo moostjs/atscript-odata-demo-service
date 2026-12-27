@@ -219,10 +219,20 @@ const ROUTES = [
 
 const BASE = new URL(`http://service${ROOT}/`);
 
+const isUtf8 = (encoded) => {
+  try {
+    return decodeURIComponent(encoded) !== undefined;
+  } catch {
+    return false;
+  }
+};
+
 /** The URL and the path of a target (`Coffees(3)?$top=1`), refused unless the mock will read it as checked. */
 function parseTarget(target) {
   // Without `%25`, a value the mock decodes once more stays the same: it reads exactly what was checked.
   if (/%25|%(?![\dA-Fa-f]{2})/.test(target)) refuse(400, "Double or broken percent-encoding");
+  // Bytes that are no UTF-8 (`%FF`) send the mock's query parser down a path whose time grows with the cube of their number.
+  if (!isUtf8(target)) refuse(400, "The percent-encoding is not UTF-8");
   // `sap-client` anywhere in a URL makes the mock keep another copy of the data, one per value.
   if (target.includes("sap-client")) refuse(400, "sap-client is not supported");
   const url = URL.parse(target, BASE) ?? refuse(400, "Malformed URL"); // `//[x`: a host that does not parse

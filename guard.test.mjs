@@ -184,6 +184,9 @@ const HOSTILE = {
   "%2524expand": get("Orders(1001)?$expand=items(%2524expand=order)", 400),
   "%25 anywhere": get("Coffees?$filter=name%20eq%20'50%2525'", 400),
   "broken percent-encoding": get("Coffees?$filter=%zz", 400),
+  "bytes that are no UTF-8": get("Coffees?$top=1&$filter=name%20eq%20'%FF%FF'", 400),
+  "bytes that are no UTF-8 in $search": get("Coffees?$top=1&$search=%C3", 400),
+  "a part with bytes that are no UTF-8": parts([["GET", "Coffees?$top=1&$filter=name%20eq%20'%FF%FF'"]], 400),
   "$expand 3 levels": get(`Orders?$expand=${q("items($expand=order($expand=items))")}`, 400),
   "$expand 12 levels": get(`Orders?$expand=${q(deepExpand)}`, 400),
   // 4. Reset path variants and tokens
@@ -461,6 +464,7 @@ test("searches without regard to case or accents", async () => {
   assert.deepEqual(await found("Coffees?$top=40&$search=%22geisha%22"), geishas);
   assert.ok((await found("Coffees?$top=40&$search=%22narino%22")).some((name) => name.includes("Nariño")));
   assert.deepEqual(await found("Regions?$top=40&$search=%22narino%22"), ["Nariño"]);
+  assert.deepEqual(await found("Regions?$top=40&$filter=name%20eq%20'Nari%C3%B1o'"), ["Nariño"]);
   assert.ok((await found("Cafes?$top=40&$search=%22ALPENBLICK%22")).length > 0);
   assert.equal((await json("GET", "Orders?$top=1&$count=true&$search=%22alpenblick%22")).data.value.length, 1);
 });
